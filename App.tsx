@@ -27,6 +27,62 @@ const MONTH_NAMES = [
   'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'
 ];
 
+const MONTH_SHORT_NAMES = [
+  'Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz',
+  'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara'
+];
+
+const WEEKDAY_SHORT_NAMES = ['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz'];
+
+// 40 dakikalık sabit ücretli dersler DB'de hours = 0.67 olarak saklanır
+const FORTY_MIN_HOURS = 0.67;
+
+const DURATION_OPTIONS = [
+  { value: String(FORTY_MIN_HOURS), label: '40 dk', isFortyMin: true },
+  { value: '1', label: '1 Saat', isFortyMin: false },
+  { value: '1.5', label: '1.5 Saat', isFortyMin: false },
+  { value: '2', label: '2 Saat', isFortyMin: false },
+  { value: '3', label: '3 Saat', isFortyMin: false },
+];
+
+const isFortyMinHours = (hours: number) => Math.abs(hours - FORTY_MIN_HOURS) < 0.01;
+
+const getLessonMinutes = (hours: number) =>
+  isFortyMinHours(hours) ? 40 : Math.round(hours * 60);
+
+const getLessonTotal = (hours: number, hourlyRate: number) =>
+  isFortyMinHours(hours) ? hourlyRate : hours * hourlyRate;
+
+const formatMinutes = (totalMinutes: number, capitalizeUnit = true) => {
+  const unit = capitalizeUnit ? 'Saat' : 'saat';
+  if (totalMinutes <= 0) return `0 ${unit}`;
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  if (m === 0) return `${h} ${unit}`;
+  if (m === 30) return `${h}.5 ${unit}`;
+  if (h === 0) return `${m} dk`;
+  return `${h}s ${m}dk`;
+};
+
+const formatLessonDuration = (hours: number) =>
+  formatMinutes(getLessonMinutes(hours), true);
+
+const formatLocalDate = (date: Date) => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+const formatTurkishDate = (dateStr: string, shortMonth = false) => {
+  const parts = dateStr.split('-');
+  if (parts.length !== 3) return dateStr;
+  const monthIdx = parseInt(parts[1], 10) - 1;
+  const day = parseInt(parts[2], 10);
+  const monthLabel = (shortMonth ? MONTH_SHORT_NAMES : MONTH_NAMES)[monthIdx] || parts[1];
+  return `${day} ${monthLabel}`;
+};
+
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -52,6 +108,8 @@ export default function App() {
 
   // Ay Seçici Açılır Menü (Dropdown) Durumu
   const [isMonthPickerOpen, setIsMonthPickerOpen] = useState(false);
+  // Açılır/Kapanır Mini Aylık Takvim Durumu
+  const [isCalendarOpen, setIsCalendarOpen] = useState(false);
 
   // Modal: Ders Ekle / Düzenle
   const [lessonModalVisible, setLessonModalVisible] = useState(false);
@@ -59,7 +117,7 @@ export default function App() {
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [studentSearchQuery, setStudentSearchQuery] = useState(''); // Öğrenci Arama Filtresi
   const [isDropdownOpen, setIsDropdownOpen] = useState(false); // Açılır Menü
-  const [lessonDate, setLessonDate] = useState(new Date().toISOString().split('T')[0]);
+  const [lessonDate, setLessonDate] = useState(formatLocalDate(new Date()));
   const [lessonHours, setLessonHours] = useState('1');
   const [lessonRate, setLessonRate] = useState('1000');
   const [lessonNotes, setLessonNotes] = useState('');
@@ -161,25 +219,25 @@ export default function App() {
       return;
     }
 
-    // Öğrenci bazında saatleri topla
-    const studentHoursMap: { [sName: string]: number } = {};
+    // Öğrenci bazında süreleri dakika olarak topla (40 dk hassas hesabı için)
+    const studentMinutesMap: { [sName: string]: number } = {};
     sourceLessons.forEach(l => {
       const name = l.students?.name || 'Öğrenci';
-      studentHoursMap[name] = (studentHoursMap[name] || 0) + l.hours;
+      studentMinutesMap[name] = (studentMinutesMap[name] || 0) + getLessonMinutes(l.hours);
     });
 
     const monthTitle = `${MONTH_NAMES[selectedMonth - 1]} ${selectedYear}`;
     let msg = `📅 *${monthTitle} - ${srcName} Dersi Dökümü*\n\n`;
 
-    let totalHours = 0;
-    Object.entries(studentHoursMap)
+    let totalMinutes = 0;
+    Object.entries(studentMinutesMap)
       .sort((a, b) => b[1] - a[1])
-      .forEach(([name, hours]) => {
-        msg += `• ${name}: ${hours} saat\n`;
-        totalHours += hours;
+      .forEach(([name, mins]) => {
+        msg += `• ${name}: ${formatMinutes(mins, false)}\n`;
+        totalMinutes += mins;
       });
 
-    msg += `\n*Toplam Süre:* ${totalHours} saat`;
+    msg += `\n*Toplam Süre:* ${formatMinutes(totalMinutes, false)}`;
 
     await Clipboard.setStringAsync(msg);
     Alert.alert(
@@ -202,7 +260,7 @@ export default function App() {
     return monthLessons;
   }, [monthLessons, selectedDateFilter]);
 
-  // Ay içindeki günlerin ders sayıları (Takvim şeridi için)
+  // Ay içindeki günlerin ders sayıları (Mini takvim grid'i için)
   const daysInMonthWithLessons = useMemo(() => {
     const map: { [day: string]: number } = {};
     monthLessons.forEach(l => {
@@ -211,13 +269,68 @@ export default function App() {
     return map;
   }, [monthLessons]);
 
+  const todayStr = formatLocalDate(currentRealDate);
+  const daysCountInSelectedMonth = useMemo(
+    () => new Date(selectedYear, selectedMonth, 0).getDate(),
+    [selectedYear, selectedMonth]
+  );
+
+  // Pazartesi başlangıçlı 7 sütunlu aylık takvim matrisi
+  const calendarWeeks = useMemo(() => {
+    const firstWeekdayOffset = (new Date(selectedYear, selectedMonth - 1, 1).getDay() + 6) % 7;
+    const monthStr = String(selectedMonth).padStart(2, '0');
+    const cells: Array<{ day: number; dateStr: string } | null> = [];
+
+    for (let i = 0; i < firstWeekdayOffset; i++) {
+      cells.push(null);
+    }
+    for (let day = 1; day <= daysCountInSelectedMonth; day++) {
+      const dayStr = String(day).padStart(2, '0');
+      cells.push({ day, dateStr: `${selectedYear}-${monthStr}-${dayStr}` });
+    }
+    while (cells.length % 7 !== 0) {
+      cells.push(null);
+    }
+
+    const weeks: Array<Array<{ day: number; dateStr: string } | null>> = [];
+    for (let i = 0; i < cells.length; i += 7) {
+      weeks.push(cells.slice(i, i + 7));
+    }
+    return weeks;
+  }, [selectedYear, selectedMonth, daysCountInSelectedMonth]);
+
+  // Seçili günden önceki/sonraki güne geçiş (< ve > okları)
+  const shiftSelectedDay = (delta: number) => {
+    if (!selectedDateFilter) return;
+    const currentDay = parseInt(selectedDateFilter.split('-')[2], 10);
+    const nextDay = currentDay + delta;
+    if (nextDay < 1 || nextDay > daysCountInSelectedMonth) return;
+    const monthStr = String(selectedMonth).padStart(2, '0');
+    const dayStr = String(nextDay).padStart(2, '0');
+    setSelectedDateFilter(`${selectedYear}-${monthStr}-${dayStr}`);
+  };
+
+  const selectedDayNumber = selectedDateFilter
+    ? parseInt(selectedDateFilter.split('-')[2], 10)
+    : null;
+
+  // Seçili güne ait özet (ders seçiliyken üst başlıkta gösterilir)
+  const filteredTotalIncome = useMemo(
+    () => filteredLessons.reduce((acc, l) => acc + getLessonTotal(l.hours, l.hourly_rate), 0),
+    [filteredLessons]
+  );
+  const filteredTotalMinutes = useMemo(
+    () => filteredLessons.reduce((acc, l) => acc + getLessonMinutes(l.hours), 0),
+    [filteredLessons]
+  );
+
   // Ders Düzenleme Penceresini Aç
   const openEditLessonModal = (lesson: Lesson) => {
     setEditingLesson(lesson);
     const stu = students.find(s => s.id === lesson.student_id) || lesson.students || null;
     setSelectedStudent(stu);
     setLessonDate(lesson.lesson_date);
-    setLessonHours(String(lesson.hours));
+    setLessonHours(isFortyMinHours(lesson.hours) ? String(FORTY_MIN_HOURS) : String(lesson.hours));
     setLessonRate(String(lesson.hourly_rate));
     setLessonNotes(lesson.notes || '');
     setLessonModalVisible(true);
@@ -225,13 +338,14 @@ export default function App() {
 
   // Yeni Ders Penceresini Aç
   const openNewLessonModal = (preselected?: Student) => {
+    const defaultStudent = preselected || (students.find(s => s.is_active) || null);
     setEditingLesson(null);
-    setSelectedStudent(preselected || (students.find(s => s.is_active) || null));
+    setSelectedStudent(defaultStudent);
     setStudentSearchQuery('');
     setIsDropdownOpen(false);
-    setLessonDate(selectedDateFilter || new Date().toISOString().split('T')[0]);
+    setLessonDate(selectedDateFilter || formatLocalDate(new Date()));
     setLessonHours('1');
-    setLessonRate(preselected ? String(preselected.hourly_rate) : '1000');
+    setLessonRate(defaultStudent ? String(defaultStudent.hourly_rate) : '1000');
     setLessonNotes('');
     setLessonModalVisible(true);
   };
@@ -245,7 +359,11 @@ export default function App() {
     const hoursNum = parseFloat(lessonHours);
     const rateNum = parseFloat(lessonRate);
     if (isNaN(hoursNum) || hoursNum <= 0) {
-      Alert.alert('Uyarı', 'Lütfen geçerli bir saat girin');
+      Alert.alert('Uyarı', 'Lütfen geçerli bir süre seçin');
+      return;
+    }
+    if (isNaN(rateNum) || rateNum < 0) {
+      Alert.alert('Uyarı', 'Lütfen geçerli bir ücret girin');
       return;
     }
 
@@ -421,19 +539,19 @@ export default function App() {
   };
 
   // Ay İstatistikleri
-  const monthTotalIncome = monthLessons.reduce((acc, l) => acc + (l.hours * l.hourly_rate), 0);
-  const monthTotalHours = monthLessons.reduce((acc, l) => acc + l.hours, 0);
+  const monthTotalIncome = monthLessons.reduce((acc, l) => acc + getLessonTotal(l.hours, l.hourly_rate), 0);
+  const monthTotalMinutes = monthLessons.reduce((acc, l) => acc + getLessonMinutes(l.hours), 0);
 
   // Öğrenci bazlı bu ayki dağılım
   const studentBreakdown = useMemo(() => {
-    const map: { [name: string]: { hours: number; income: number; color: string; count: number } } = {};
+    const map: { [name: string]: { minutes: number; income: number; color: string; count: number } } = {};
     monthLessons.forEach(l => {
       const name = l.students?.name || 'Bilinmiyor';
       if (!map[name]) {
-        map[name] = { hours: 0, income: 0, color: l.students?.color || '#3B82F6', count: 0 };
+        map[name] = { minutes: 0, income: 0, color: l.students?.color || '#3B82F6', count: 0 };
       }
-      map[name].hours += l.hours;
-      map[name].income += (l.hours * l.hourly_rate);
+      map[name].minutes += getLessonMinutes(l.hours);
+      map[name].income += getLessonTotal(l.hours, l.hourly_rate);
       map[name].count += 1;
     });
     return Object.entries(map).sort((a, b) => b[1].income - a[1].income);
@@ -441,7 +559,7 @@ export default function App() {
 
   // Kaynak (Source) bazlı bu ayki dağılım (Elden, Kurs, Kozman vb.)
   const sourceBreakdown = useMemo(() => {
-    const map: { [source: string]: { hours: number; income: number; count: number; color: string } } = {};
+    const map: { [source: string]: { minutes: number; income: number; count: number; color: string } } = {};
     const sourceColors: { [key: string]: string } = {
       'Elden': '#10B981', // Yeşil
       'Kozman': '#6366F1', // İndigo / Mor
@@ -453,14 +571,14 @@ export default function App() {
       const src = l.students?.source || 'Elden';
       if (!map[src]) {
         map[src] = {
-          hours: 0,
+          minutes: 0,
           income: 0,
           count: 0,
           color: sourceColors[src] || '#8B5CF6'
         };
       }
-      map[src].hours += l.hours;
-      map[src].income += (l.hours * l.hourly_rate);
+      map[src].minutes += getLessonMinutes(l.hours);
+      map[src].income += getLessonTotal(l.hours, l.hourly_rate);
       map[src].count += 1;
     });
     return Object.entries(map).sort((a, b) => b[1].income - a[1].income);
@@ -616,7 +734,9 @@ export default function App() {
                     <View style={[styles.divider, isDarkMode && { backgroundColor: '#334155' }]} />
                     <View style={styles.summaryItem}>
                       <Text style={[styles.summaryLabel, isDarkMode && { color: '#94A3B8' }]}>Toplam Süre</Text>
-                      <Text style={[styles.summaryValue, isDarkMode && { color: '#F8FAFC' }]}>{monthTotalHours} Saat</Text>
+                      <Text style={[styles.summaryValue, isDarkMode && { color: '#F8FAFC' }]}>
+                        {formatMinutes(monthTotalMinutes, true)}
+                      </Text>
                     </View>
                     <View style={[styles.divider, isDarkMode && { backgroundColor: '#334155' }]} />
                     <View style={styles.summaryItem}>
@@ -627,58 +747,292 @@ export default function App() {
                     </View>
                   </View>
 
-                  {/* Günlük Takvim Filtresi Barı */}
+                  {/* Günlük Takvim Kontrol Barı + Açılır/Kapanır 7x5 Mini Takvim */}
                   <View style={styles.dateFilterContainer}>
-                    <View style={styles.dateFilterHeader}>
-                      <Text style={[styles.sectionHeaderTitle, isDarkMode && { color: '#E2E8F0' }]}>
-                        {selectedDateFilter ? `📅 ${selectedDateFilter} Dersleri` : '📅 Tüm Ayın Dersleri'}
-                      </Text>
-                      {selectedDateFilter && (
-                        <TouchableOpacity onPress={() => setSelectedDateFilter(null)}>
-                          <Text style={styles.clearFilterText}>Tümünü Göster</Text>
+                    <View style={styles.calendarControlRow}>
+                      {/* Tek Tıkla Tüm Ay */}
+                      <TouchableOpacity
+                        style={[
+                          styles.allMonthChip,
+                          isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                          !selectedDateFilter && styles.allMonthChipActive,
+                        ]}
+                        onPress={() => {
+                          setSelectedDateFilter(null);
+                          setIsCalendarOpen(false);
+                        }}
+                        activeOpacity={0.75}
+                      >
+                        <Ionicons
+                          name="list-outline"
+                          size={15}
+                          color={!selectedDateFilter ? '#FFFFFF' : (isDarkMode ? '#CBD5E1' : '#475569')}
+                        />
+                        <Text
+                          style={[
+                            styles.allMonthChipText,
+                            isDarkMode && { color: '#CBD5E1' },
+                            !selectedDateFilter && styles.allMonthChipTextActive,
+                          ]}
+                        >
+                          Tüm Ay ({monthLessons.length})
+                        </Text>
+                      </TouchableOpacity>
+
+                      {/* Gün Seçici + < > Okları */}
+                      <View style={styles.calendarRightControls}>
+                        {selectedDateFilter && (
+                          <TouchableOpacity
+                            style={[
+                              styles.dayStepBtn,
+                              isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                              selectedDayNumber === 1 && styles.dayStepBtnDisabled,
+                            ]}
+                            onPress={() => shiftSelectedDay(-1)}
+                            disabled={selectedDayNumber === 1}
+                            activeOpacity={0.7}
+                          >
+                            <Ionicons
+                              name="chevron-back"
+                              size={16}
+                              color={
+                                selectedDayNumber === 1
+                                  ? (isDarkMode ? '#475569' : '#CBD5E1')
+                                  : (isDarkMode ? '#E2E8F0' : '#334155')
+                              }
+                            />
+                          </TouchableOpacity>
+                        )}
+
+                        <TouchableOpacity
+                          style={[
+                            styles.calendarToggleBtn,
+                            isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                            (Boolean(selectedDateFilter) || isCalendarOpen) && (
+                              isDarkMode
+                                ? { backgroundColor: '#312E81', borderColor: '#6366F1' }
+                                : styles.calendarToggleBtnActive
+                            ),
+                          ]}
+                          onPress={() => setIsCalendarOpen(prev => !prev)}
+                          activeOpacity={0.75}
+                        >
+                          <Ionicons
+                            name="calendar-outline"
+                            size={15}
+                            color={
+                              selectedDateFilter || isCalendarOpen
+                                ? (isDarkMode ? '#C7D2FE' : '#4F46E5')
+                                : (isDarkMode ? '#CBD5E1' : '#475569')
+                            }
+                          />
+                          <Text
+                            style={[
+                              styles.calendarToggleText,
+                              isDarkMode && { color: '#CBD5E1' },
+                              (Boolean(selectedDateFilter) || isCalendarOpen) && (
+                                isDarkMode ? { color: '#E0E7FF', fontWeight: '700' } : styles.calendarToggleTextActive
+                              ),
+                            ]}
+                          >
+                            {selectedDateFilter ? formatTurkishDate(selectedDateFilter, true) : 'Gün Seç'}
+                          </Text>
+                          <Ionicons
+                            name={isCalendarOpen ? 'chevron-up' : 'chevron-down'}
+                            size={14}
+                            color={
+                              selectedDateFilter || isCalendarOpen
+                                ? (isDarkMode ? '#C7D2FE' : '#4F46E5')
+                                : (isDarkMode ? '#94A3B8' : '#64748B')
+                            }
+                          />
                         </TouchableOpacity>
-                      )}
+
+                        {selectedDateFilter && (
+                          <TouchableOpacity
+                            style={[
+                              styles.dayStepBtn,
+                              isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                              selectedDayNumber === daysCountInSelectedMonth && styles.dayStepBtnDisabled,
+                            ]}
+                            onPress={() => shiftSelectedDay(1)}
+                            disabled={selectedDayNumber === daysCountInSelectedMonth}
+                            activeOpacity={0.7}
+                          >
+                            <Ionicons
+                              name="chevron-forward"
+                              size={16}
+                              color={
+                                selectedDayNumber === daysCountInSelectedMonth
+                                  ? (isDarkMode ? '#475569' : '#CBD5E1')
+                                  : (isDarkMode ? '#E2E8F0' : '#334155')
+                              }
+                            />
+                          </TouchableOpacity>
+                        )}
+                      </View>
                     </View>
 
-                    {/* Gün Butonları */}
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 8 }}>
-                      {Object.keys(daysInMonthWithLessons).sort().map(dStr => {
-                        const isDaySelected = selectedDateFilter === dStr;
-                        const dayNum = dStr.split('-')[2];
-                        const count = daysInMonthWithLessons[dStr];
-                        return (
-                          <TouchableOpacity
-                            key={dStr}
-                            style={[
-                              styles.dayBadge,
-                              isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
-                              isDaySelected && styles.dayBadgeActive,
-                            ]}
-                            onPress={() => setSelectedDateFilter(isDaySelected ? null : dStr)}
-                          >
-                            <Text style={[styles.dayBadgeNum, isDarkMode && { color: '#F8FAFC' }, isDaySelected && styles.dayBadgeNumActive]}>
-                              {dayNum}
+                    {/* Açılır/Kapanır 7x5 Mini Aylık Takvim Grid'i */}
+                    {isCalendarOpen && (
+                      <View
+                        style={[
+                          styles.calendarCard,
+                          isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                        ]}
+                      >
+                        {/* Haftanın Günleri Başlığı (Pzt - Paz) */}
+                        <View style={styles.calendarWeekRow}>
+                          {WEEKDAY_SHORT_NAMES.map(dayName => (
+                            <Text
+                              key={dayName}
+                              style={[styles.calendarWeekdayText, isDarkMode && { color: '#94A3B8' }]}
+                            >
+                              {dayName}
                             </Text>
-                            <Text style={[styles.dayBadgeCount, isDarkMode && { color: '#94A3B8' }, isDaySelected && styles.dayBadgeCountActive]}>
-                              {count} ders
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </ScrollView>
+                          ))}
+                        </View>
+
+                        {/* Gün Hücreleri */}
+                        {calendarWeeks.map((week, wIdx) => (
+                          <View key={`week-${wIdx}`} style={styles.calendarWeekRow}>
+                            {week.map((cell, cIdx) => {
+                              if (!cell) {
+                                return <View key={`empty-${wIdx}-${cIdx}`} style={styles.calendarCellEmpty} />;
+                              }
+                              const count = daysInMonthWithLessons[cell.dateStr] || 0;
+                              const isSelected = selectedDateFilter === cell.dateStr;
+                              const isToday = todayStr === cell.dateStr;
+                              return (
+                                <TouchableOpacity
+                                  key={cell.dateStr}
+                                  style={[
+                                    styles.calendarDayCell,
+                                    count > 0 && (
+                                      isDarkMode ? styles.calendarDayCellHasLessonDark : styles.calendarDayCellHasLesson
+                                    ),
+                                    isToday && !isSelected && (
+                                      isDarkMode ? styles.calendarDayCellTodayDark : styles.calendarDayCellToday
+                                    ),
+                                    isSelected && styles.calendarDayCellSelected,
+                                  ]}
+                                  onPress={() => {
+                                    if (isSelected) {
+                                      setSelectedDateFilter(null);
+                                    } else {
+                                      setSelectedDateFilter(cell.dateStr);
+                                    }
+                                    setIsCalendarOpen(false);
+                                  }}
+                                  activeOpacity={0.7}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.calendarDayNum,
+                                      isDarkMode && { color: '#94A3B8' },
+                                      count > 0 && (isDarkMode ? { color: '#F8FAFC', fontWeight: '700' } : { color: '#0F172A', fontWeight: '700' }),
+                                      isSelected && styles.calendarDayNumSelected,
+                                    ]}
+                                  >
+                                    {cell.day}
+                                  </Text>
+                                  {count > 0 ? (
+                                    <View
+                                      style={[
+                                        styles.calendarCountPill,
+                                        isDarkMode && { backgroundColor: '#312E81' },
+                                        isSelected && styles.calendarCountPillSelected,
+                                      ]}
+                                    >
+                                      <Text
+                                        style={[
+                                          styles.calendarCountText,
+                                          isDarkMode && { color: '#C7D2FE' },
+                                          isSelected && styles.calendarCountTextSelected,
+                                        ]}
+                                      >
+                                        {count}
+                                      </Text>
+                                    </View>
+                                  ) : (
+                                    <View style={styles.calendarCountPlaceholder} />
+                                  )}
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+                        ))}
+
+                        {/* Alt Kısayol Çubuğu */}
+                        <View style={[styles.calendarFooter, isDarkMode && { borderTopColor: '#334155' }]}>
+                          <Text style={[styles.calendarLegendText, isDarkMode && { color: '#94A3B8' }]}>
+                            {Object.keys(daysInMonthWithLessons).length} günde ders var
+                          </Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                            {selectedMonth === currentRealDate.getMonth() + 1 &&
+                              selectedYear === currentRealDate.getFullYear() && (
+                                <TouchableOpacity
+                                  onPress={() => {
+                                    setSelectedDateFilter(todayStr);
+                                    setIsCalendarOpen(false);
+                                  }}
+                                >
+                                  <Text style={[styles.calendarActionLink, isDarkMode && { color: '#818CF8' }]}>
+                                    Bugün
+                                  </Text>
+                                </TouchableOpacity>
+                              )}
+                            {selectedDateFilter && (
+                              <TouchableOpacity
+                                onPress={() => {
+                                  setSelectedDateFilter(null);
+                                  setIsCalendarOpen(false);
+                                }}
+                              >
+                                <Text style={[styles.calendarActionLink, isDarkMode && { color: '#818CF8' }]}>
+                                  Tüm Ay
+                                </Text>
+                              </TouchableOpacity>
+                            )}
+                            <TouchableOpacity onPress={() => setIsCalendarOpen(false)}>
+                              <Text style={[styles.calendarCloseLink, isDarkMode && { color: '#94A3B8' }]}>
+                                Kapat
+                              </Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      </View>
+                    )}
+
+                    {/* Seçili Dönem Başlığı ve Günlük Özet */}
+                    <View style={styles.dateFilterHeader}>
+                      <Text style={[styles.sectionHeaderTitle, isDarkMode && { color: '#E2E8F0' }]}>
+                        {selectedDateFilter
+                          ? `📅 ${formatTurkishDate(selectedDateFilter)} Dersleri`
+                          : `📅 ${MONTH_NAMES[selectedMonth - 1]} Ayı Tüm Dersler`}
+                      </Text>
+                      {selectedDateFilter && filteredLessons.length > 0 && (
+                        <Text style={[styles.daySummaryInline, isDarkMode && { color: '#34D399' }]}>
+                          {formatMinutes(filteredTotalMinutes, false)} • {filteredTotalIncome.toLocaleString('tr-TR')} TL
+                        </Text>
+                      )}
+                    </View>
                   </View>
                 </View>
               }
               renderItem={({ item }) => {
                 const sColor = item.students?.color || '#3B82F6';
-                const total = item.hours * item.hourly_rate;
+                const total = getLessonTotal(item.hours, item.hourly_rate);
+                const isFortyMin = isFortyMinHours(item.hours);
                 return (
                   <View style={[styles.lessonCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}>
                     <View style={[styles.colorBadge, { backgroundColor: sColor }]} />
                     <View style={{ flex: 1, marginLeft: 12 }}>
                       <Text style={[styles.studentName, isDarkMode && { color: '#F8FAFC' }]}>{item.students?.name || 'Öğrenci'}</Text>
                       <Text style={[styles.lessonDate, isDarkMode && { color: '#94A3B8' }]}>
-                        {item.lesson_date} • {item.hours} Saat ({item.hourly_rate} TL/saat)
+                        {isFortyMin
+                          ? `${item.lesson_date} • 40 dk (Sabit ${item.hourly_rate.toLocaleString('tr-TR')} TL)`
+                          : `${item.lesson_date} • ${formatLessonDuration(item.hours)} (${item.hourly_rate.toLocaleString('tr-TR')} TL/saat)`}
                       </Text>
                       {item.notes ? <Text style={[styles.lessonNotes, isDarkMode && { color: '#64748B' }]}>"{item.notes}"</Text> : null}
                     </View>
@@ -708,7 +1062,22 @@ export default function App() {
               }}
               ListEmptyComponent={
                 <View style={styles.centerContainer}>
-                  <Text style={styles.emptyText}>Bu dönemde ders kaydı bulunmuyor.</Text>
+                  <Text style={styles.emptyText}>
+                    {selectedDateFilter
+                      ? `${formatTurkishDate(selectedDateFilter)} tarihinde ders kaydı yok.`
+                      : 'Bu dönemde ders kaydı bulunmuyor.'}
+                  </Text>
+                  {selectedDateFilter && (
+                    <TouchableOpacity
+                      style={[styles.emptyQuickAddBtn, isDarkMode && { backgroundColor: '#312E81', borderColor: '#6366F1' }]}
+                      onPress={() => openNewLessonModal()}
+                    >
+                      <Ionicons name="add-circle-outline" size={16} color={isDarkMode ? '#C7D2FE' : '#4F46E5'} />
+                      <Text style={[styles.emptyQuickAddText, isDarkMode && { color: '#C7D2FE' }]}>
+                        {formatTurkishDate(selectedDateFilter)} İçin Ders Yaz
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
               }
             />
@@ -844,7 +1213,7 @@ export default function App() {
                 <View style={[styles.statBoxMini, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }, { borderLeftColor: '#6366F1' }]}>
                   <Text style={[styles.statBoxLabelMini, isDarkMode && { color: '#94A3B8' }]}>Toplam Süre</Text>
                   <Text style={[styles.statBoxValueMini, isDarkMode ? { color: '#818CF8' } : { color: '#4F46E5' }]}>
-                    {monthTotalHours} Saat
+                    {formatMinutes(monthTotalMinutes, true)}
                   </Text>
                 </View>
               </View>
@@ -924,7 +1293,7 @@ export default function App() {
 
                           <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 }}>
                             <Text style={[styles.breakdownSub, isDarkMode && { color: '#94A3B8' }]}>
-                              {data.count} ders • {data.hours} saat
+                              {data.count} ders • {formatMinutes(data.minutes, false)}
                             </Text>
                             <Text style={[styles.breakdownPercent, isDarkMode && { color: '#818CF8' }]}>%{percent}</Text>
                           </View>
@@ -973,7 +1342,7 @@ export default function App() {
 
                           <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 }}>
                             <Text style={[styles.breakdownSub, isDarkMode && { color: '#94A3B8' }]}>
-                              {data.count} ders • {data.hours} saat
+                              {data.count} ders • {formatMinutes(data.minutes, false)}
                             </Text>
                             <Text style={[styles.breakdownPercent, { color: data.color }]}>%{percent}</Text>
                           </View>
@@ -1176,31 +1545,40 @@ export default function App() {
             />
 
             {/* Ders Süresi */}
-            <Text style={[styles.inputLabel, isDarkMode && { color: '#CBD5E1' }]}>Ders Süresi (Saat):</Text>
+            <Text style={[styles.inputLabel, isDarkMode && { color: '#CBD5E1' }]}>Ders Süresi:</Text>
             <View style={styles.hoursRow}>
-              {['1', '1.5', '2', '3'].map((h) => (
-                <TouchableOpacity
-                  key={h}
-                  style={[
-                    styles.hourBtn,
-                    isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
-                    lessonHours === h && (isDarkMode ? { backgroundColor: '#312E81', borderColor: '#6366F1' } : styles.hourBtnActive),
-                  ]}
-                  onPress={() => setLessonHours(h)}
-                >
-                  <Text style={[
-                    styles.hourBtnText,
-                    isDarkMode && { color: '#94A3B8' },
-                    lessonHours === h && (isDarkMode ? { color: '#C7D2FE' } : styles.hourBtnTextActive),
-                  ]}>
-                    {h} Saat
-                  </Text>
-                </TouchableOpacity>
-              ))}
+              {DURATION_OPTIONS.map((opt) => {
+                const isSelected = lessonHours === opt.value;
+                return (
+                  <TouchableOpacity
+                    key={opt.value}
+                    style={[
+                      styles.hourBtn,
+                      isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                      isSelected && (isDarkMode ? { backgroundColor: '#312E81', borderColor: '#6366F1' } : styles.hourBtnActive),
+                    ]}
+                    onPress={() => setLessonHours(opt.value)}
+                  >
+                    <Text
+                      style={[
+                        styles.hourBtnText,
+                        isDarkMode && { color: '#94A3B8' },
+                        isSelected && (isDarkMode ? { color: '#C7D2FE' } : styles.hourBtnTextActive),
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
 
-            {/* Saatlik Ücret */}
-            <Text style={[styles.inputLabel, isDarkMode && { color: '#CBD5E1' }]}>Saatlik Ücret (TL):</Text>
+            {/* Saatlik / Sabit Ders Ücreti */}
+            <Text style={[styles.inputLabel, isDarkMode && { color: '#CBD5E1' }]}>
+              {isFortyMinHours(parseFloat(lessonHours) || 0)
+                ? 'Ders Ücreti - 40 dk Sabit (TL):'
+                : 'Saatlik Ücret (TL):'}
+            </Text>
             <TextInput
               style={[styles.input, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', color: '#F8FAFC' }]}
               keyboardType="numeric"
@@ -1222,7 +1600,8 @@ export default function App() {
             {/* Tutar Önizleme */}
             <View style={[styles.previewBox, isDarkMode && { backgroundColor: '#064E3B' }]}>
               <Text style={[styles.previewText, isDarkMode && { color: '#6EE7B7' }]}>
-                Toplam: {((parseFloat(lessonHours) || 0) * (parseFloat(lessonRate) || 0)).toLocaleString('tr-TR')} TL
+                Toplam: {getLessonTotal(parseFloat(lessonHours) || 0, parseFloat(lessonRate) || 0).toLocaleString('tr-TR')} TL
+                {isFortyMinHours(parseFloat(lessonHours) || 0) ? ' (40 dk sabit)' : ''}
               </Text>
             </View>
 
@@ -1363,6 +1742,7 @@ export default function App() {
                     onPress={() => {
                       setSelectedMonth(mNum);
                       setSelectedDateFilter(null);
+                      setIsCalendarOpen(false);
                       setIsMonthPickerOpen(false);
                     }}
                   >
@@ -1612,13 +1992,220 @@ const styles = StyleSheet.create({
     color: '#0F172A',
   },
   dateFilterContainer: {
+    marginBottom: 12,
+  },
+  calendarControlRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
     marginBottom: 10,
+  },
+  allMonthChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+  },
+  allMonthChipActive: {
+    backgroundColor: '#4F46E5',
+    borderColor: '#4F46E5',
+  },
+  allMonthChipText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  allMonthChipTextActive: {
+    color: '#FFFFFF',
+  },
+  calendarRightControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dayStepBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dayStepBtnDisabled: {
+    opacity: 0.45,
+  },
+  calendarToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 12,
+  },
+  calendarToggleBtnActive: {
+    backgroundColor: '#EEF2FF',
+    borderColor: '#4F46E5',
+  },
+  calendarToggleText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  calendarToggleTextActive: {
+    color: '#4F46E5',
+    fontWeight: '700',
+  },
+  calendarCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 10,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  calendarWeekRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  calendarWeekdayText: {
+    flex: 1,
+    textAlign: 'center',
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#64748B',
+    paddingVertical: 4,
+  },
+  calendarCellEmpty: {
+    flex: 1,
+    height: 44,
+    marginHorizontal: 2,
+  },
+  calendarDayCell: {
+    flex: 1,
+    height: 44,
+    marginHorizontal: 2,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  calendarDayCellHasLesson: {
+    backgroundColor: '#F8FAFC',
+    borderColor: '#E2E8F0',
+  },
+  calendarDayCellHasLessonDark: {
+    backgroundColor: '#0F172A',
+    borderColor: '#334155',
+  },
+  calendarDayCellToday: {
+    borderColor: '#6366F1',
+    borderWidth: 1.5,
+  },
+  calendarDayCellTodayDark: {
+    borderColor: '#818CF8',
+    borderWidth: 1.5,
+  },
+  calendarDayCellSelected: {
+    backgroundColor: '#4F46E5',
+    borderColor: '#4F46E5',
+  },
+  calendarDayNum: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#94A3B8',
+  },
+  calendarDayNumSelected: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+  },
+  calendarCountPill: {
+    marginTop: 2,
+    backgroundColor: '#EEF2FF',
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 6,
+    minWidth: 18,
+    alignItems: 'center',
+  },
+  calendarCountPillSelected: {
+    backgroundColor: 'rgba(255,255,255,0.22)',
+  },
+  calendarCountText: {
+    fontSize: 9,
+    fontWeight: '800',
+    color: '#4F46E5',
+  },
+  calendarCountTextSelected: {
+    color: '#FFFFFF',
+  },
+  calendarCountPlaceholder: {
+    height: 14,
+  },
+  calendarFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 6,
+    paddingTop: 8,
+    paddingHorizontal: 4,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+  },
+  calendarLegendText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+  calendarActionLink: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#4F46E5',
+  },
+  calendarCloseLink: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748B',
   },
   dateFilterHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 4,
+  },
+  daySummaryInline: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#059669',
+  },
+  emptyQuickAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+  },
+  emptyQuickAddText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#4F46E5',
   },
   clearFilterText: {
     fontSize: 12,
@@ -2045,7 +2632,7 @@ const styles = StyleSheet.create({
   },
   hoursRow: {
     flexDirection: 'row',
-    gap: 6,
+    gap: 5,
     marginVertical: 4,
   },
   hourBtn: {
@@ -2054,6 +2641,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#E2E8F0',
     paddingVertical: 8,
+    paddingHorizontal: 2,
     alignItems: 'center',
     borderRadius: 8,
   },
@@ -2062,7 +2650,7 @@ const styles = StyleSheet.create({
     borderColor: '#4F46E5',
   },
   hourBtnText: {
-    fontSize: 13,
+    fontSize: 12,
     color: '#475569',
     fontWeight: '600',
   },
