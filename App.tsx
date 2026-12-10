@@ -97,6 +97,13 @@ const formatTurkishDateWithDay = (dateStr: string) => {
   return `${day} ${monthLabel} ${weekday}`;
 };
 
+const shiftMonthYear = (month: number, year: number, delta: number) => {
+  const total = year * 12 + (month - 1) + delta;
+  const nextYear = Math.floor(total / 12);
+  const nextMonth = ((total % 12) + 12) % 12 + 1;
+  return { month: nextMonth, year: nextYear };
+};
+
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -129,6 +136,8 @@ export default function App() {
   // Modal: Öğrenci Aylık Ders & Ödeme Karnesi
   const [detailStudent, setDetailStudent] = useState<Student | null>(null);
   const [detailPeriodScope, setDetailPeriodScope] = useState<'month' | 'all'>('month');
+  const [detailMonth, setDetailMonth] = useState<number>(currentRealDate.getMonth() + 1);
+  const [detailYear, setDetailYear] = useState<number>(currentRealDate.getFullYear());
 
   // Modal: Ödeme Ekle / Düzenle
   const [paymentModalVisible, setPaymentModalVisible] = useState(false);
@@ -141,9 +150,11 @@ export default function App() {
   const [paymentDate, setPaymentDate] = useState(formatLocalDate(new Date()));
   const [paymentMethod, setPaymentMethod] = useState('Nakit');
   const [paymentNotes, setPaymentNotes] = useState('');
+  const [paymentError, setPaymentError] = useState<string | null>(null);
 
   // Ay Seçici Açılır Menü (Dropdown) Durumu
   const [isMonthPickerOpen, setIsMonthPickerOpen] = useState(false);
+  const [pickerYear, setPickerYear] = useState<number>(currentRealDate.getFullYear());
   // Açılır/Kapanır Mini Aylık Takvim Durumu
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
 
@@ -600,10 +611,28 @@ export default function App() {
     }
   };
 
+  // Ana Dönem Değiştir (Yıl geçişi destekli: Aralık 2026 -> Ocak 2027)
+  const changeSelectedMonthBy = (delta: number) => {
+    const next = shiftMonthYear(selectedMonth, selectedYear, delta);
+    setSelectedMonth(next.month);
+    setSelectedYear(next.year);
+    setSelectedDateFilter(null);
+    setIsCalendarOpen(false);
+  };
+
   // Öğrenci Karne Modalını Aç
   const openStudentDetail = (student: Student) => {
     setDetailPeriodScope('month');
+    setDetailMonth(selectedMonth);
+    setDetailYear(selectedYear);
     setDetailStudent(student);
+  };
+
+  const changeDetailMonthBy = (delta: number) => {
+    const next = shiftMonthYear(detailMonth, detailYear, delta);
+    setDetailPeriodScope('month');
+    setDetailMonth(next.month);
+    setDetailYear(next.year);
   };
 
   // Ödeme Modalını Aç (Yeni)
@@ -617,6 +646,7 @@ export default function App() {
     setPaymentDate(formatLocalDate(new Date()));
     setPaymentMethod('Nakit');
     setPaymentNotes('');
+    setPaymentError(null);
     setPaymentModalVisible(true);
   };
 
@@ -634,62 +664,114 @@ export default function App() {
     setPaymentDate(payment.payment_date);
     setPaymentMethod(payment.payment_method || 'Nakit');
     setPaymentNotes(payment.notes || '');
+    setPaymentError(null);
     setPaymentModalVisible(true);
   };
 
   // Ödeme Kaydet (Ekle veya Güncelle)
   const handleSavePayment = async () => {
+    setPaymentError(null);
+
     if (paymentsTableMissing) {
-      Alert.alert(
-        'Tablo Eksik',
-        'Ödemeler tablosu henüz Supabase veritabanında oluşturulmamış. supabase/payments.sql dosyasını Supabase SQL Editor üzerinden çalıştırın.'
-      );
+      const msg =
+        'Ödemeler tablosu henüz Supabase veritabanında oluşturulmamış. supabase/payments.sql dosyasını Supabase SQL Editor üzerinden çalıştırın.';
+      setPaymentError(msg);
+      Alert.alert('Tablo Eksik', msg);
       return;
     }
 
     const amountNum = parseFloat(paymentAmount.replace(',', '.'));
     if (isNaN(amountNum) || amountNum <= 0) {
-      Alert.alert('Uyarı', 'Lütfen geçerli bir ödeme tutarı girin');
+      const msg = 'Lütfen geçerli bir ödeme tutarı girin.';
+      setPaymentError(msg);
+      Alert.alert('Uyarı', msg);
       return;
     }
     if (!paymentStudent && !paymentPayerName.trim() && !paymentNotes.trim()) {
-      Alert.alert('Uyarı', 'Lütfen bir öğrenci seçin ya da kimden/açıklama bilgisi yazın');
+      const msg = 'Lütfen bir öğrenci seçin ya da kimden/açıklama bilgisi yazın.';
+      setPaymentError(msg);
+      Alert.alert('Uyarı', msg);
       return;
     }
 
     setSubmitting(true);
     try {
-      const payload = {
+      const payerTrimmed = paymentPayerName.trim();
+      const notesTrimmed = paymentNotes.trim();
+      const fullPayload = {
         student_id: paymentStudent ? paymentStudent.id : null,
-        payer_name: paymentPayerName.trim() || null,
+        payer_name: payerTrimmed || null,
         amount: amountNum,
         payment_date: paymentDate.trim() || formatLocalDate(new Date()),
         payment_method: paymentMethod,
-        notes: paymentNotes.trim() || null,
+        notes: notesTrimmed || null,
       };
 
-      if (editingPayment) {
-        const { error } = await supabase
-          .from('payments')
-          .update(payload)
-          .eq('id', editingPayment.id);
-        if (error) throw error;
-        Alert.alert('Başarılı ✨', 'Ödeme kaydı güncellendi');
-      } else {
-        const { error } = await supabase
+      const saveRow = async (payloadToSave: Record<string, any>) => {
+        if (editingPayment) {
+          return supabase
+            .from('payments')
+            .update(payloadToSave)
+            .eq('id', editingPayment.id);
+        }
+        return supabase
           .from('payments')
           .insert({
             user_id: session?.user?.id,
-            ...payload,
+            ...payloadToSave,
           });
-        if (error) throw error;
-        Alert.alert('Başarılı 💰', 'Ödeme kaydedildi');
+      };
+
+      let { error } = await saveRow(fullPayload);
+
+      // Eğer Supabase'de mevcut payments tablosunda payer_name kolonu henüz eklenmediyse (PGRST204)
+      // payer_name bilgisini notlara ekleyerek otomatik yedek kayıt yap
+      if (
+        error &&
+        (error.code === 'PGRST204' ||
+          (error.message || '').toLowerCase().includes('payer_name'))
+      ) {
+        const mergedNotes = payerTrimmed
+          ? notesTrimmed
+            ? `${payerTrimmed} — ${notesTrimmed}`
+            : payerTrimmed
+          : notesTrimmed || null;
+        const legacyPayload = {
+          student_id: fullPayload.student_id,
+          amount: fullPayload.amount,
+          payment_date: fullPayload.payment_date,
+          payment_method: fullPayload.payment_method,
+          notes: mergedNotes,
+        };
+        const retryRes = await saveRow(legacyPayload);
+        error = retryRes.error;
+      }
+
+      if (error) {
+        // student_id NOT NULL kısıtı varsa (eski tabloda ALTER TABLE çalıştırılmamışsa)
+        if (
+          error.code === '23502' &&
+          (error.message || '').toLowerCase().includes('student_id')
+        ) {
+          const msg =
+            'Öğrenci seçmeden serbest ödeme kaydetmek için Supabase SQL Editor\'de güncel supabase/payments.sql kodunu çalıştırın (veya yukarıdan bir öğrenci seçin).';
+          setPaymentError(msg);
+          Alert.alert('Veritabanı Güncellemesi Gerekli', msg);
+          return;
+        }
+        throw error;
       }
 
       setPaymentModalVisible(false);
+      Alert.alert(
+        editingPayment ? 'Başarılı ✨' : 'Başarılı 💰',
+        editingPayment ? 'Ödeme kaydı güncellendi' : 'Ödeme kaydedildi'
+      );
       fetchData();
     } catch (err: any) {
-      Alert.alert('Hata', err.message || 'Ödeme kaydedilemedi');
+      const msg = err.message || 'Ödeme kaydedilemedi';
+      setPaymentError(msg);
+      Alert.alert('Hata', msg);
     } finally {
       setSubmitting(false);
     }
@@ -820,20 +902,61 @@ export default function App() {
       .sort((a, b) => b.balance - a.balance || b.totalIncome - a.totalIncome);
   }, [balancesPeriodScope, monthLessons, allLessons, monthPayments, allPayments, students]);
 
-  // Öğrenci Karne Modalı verileri (Gün gün ders dökümü + ödemeler)
+  // Ay Seçici Popup için seçili yıldaki aylık ders sayıları
+  const lessonCountsForPickerYear = useMemo(() => {
+    const counts: { [monthNum: number]: number } = {};
+    const yearPrefix = `${pickerYear}-`;
+    allLessons.forEach(l => {
+      if (l.lesson_date && l.lesson_date.startsWith(yearPrefix)) {
+        const mNum = parseInt(l.lesson_date.slice(5, 7), 10);
+        if (!isNaN(mNum)) {
+          counts[mNum] = (counts[mNum] || 0) + 1;
+        }
+      }
+    });
+    return counts;
+  }, [allLessons, pickerYear]);
+
+  // Öğrenci Karne Modalı verileri (Bağımsız Ay/Yıl geçişi + Gün gün ders dökümü + ödemeler)
   const detailStudentData = useMemo(() => {
     if (!detailStudent) return null;
 
-    const baseLessons = detailPeriodScope === 'month' ? monthLessons : allLessons;
-    const basePayments = detailPeriodScope === 'month' ? monthPayments : allPayments;
+    const allStudentLessons = allLessons.filter(l => l.student_id === detailStudent.id);
+    const allStudentPayments = allPayments.filter(p => p.student_id === detailStudent.id);
 
-    const studentLessons = baseLessons
-      .filter(l => l.student_id === detailStudent.id)
-      .sort((a, b) => a.lesson_date.localeCompare(b.lesson_date));
+    const detailPrefix = `${detailYear}-${String(detailMonth).padStart(2, '0')}`;
 
-    const studentPayments = basePayments
-      .filter(p => p.student_id === detailStudent.id)
-      .sort((a, b) => b.payment_date.localeCompare(a.payment_date));
+    const studentLessons = (
+      detailPeriodScope === 'month'
+        ? allStudentLessons.filter(l => l.lesson_date && l.lesson_date.startsWith(detailPrefix))
+        : allStudentLessons
+    ).sort((a, b) => a.lesson_date.localeCompare(b.lesson_date));
+
+    const studentPayments = (
+      detailPeriodScope === 'month'
+        ? allStudentPayments.filter(p => p.payment_date && p.payment_date.startsWith(detailPrefix))
+        : allStudentPayments
+    ).sort((a, b) => b.payment_date.localeCompare(a.payment_date));
+
+    // Öğrencinin ders yaptığı tüm ayların hızlı özet şeridi (Kas '26 • 6 ders, Ara '26 • 3 ders, Oca '27...)
+    const monthSummaryMap: {
+      [ym: string]: { year: number; month: number; count: number };
+    } = {};
+    allStudentLessons.forEach(l => {
+      if (!l.lesson_date || l.lesson_date.length < 7) return;
+      const ym = l.lesson_date.slice(0, 7);
+      if (!monthSummaryMap[ym]) {
+        monthSummaryMap[ym] = {
+          year: parseInt(ym.slice(0, 4), 10),
+          month: parseInt(ym.slice(5, 7), 10),
+          count: 0,
+        };
+      }
+      monthSummaryMap[ym].count += 1;
+    });
+    const monthlySummaryPills = Object.entries(monthSummaryMap)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([ym, info]) => ({ ym, ...info }));
 
     // Gün bazında grupla (aynı günde 1 veya birden fazla ders varsa net görünsün)
     const dayMap: {
@@ -865,17 +988,14 @@ export default function App() {
     const totalPaid = studentPayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
 
     // Kümülatif (tüm zamanlar) bakiye de hesapla ki aylık bakarken genel durumu da görebilsin
-    const allTimeIncome = allLessons
-      .filter(l => l.student_id === detailStudent.id)
-      .reduce((acc, l) => acc + getLessonTotal(l.hours, l.hourly_rate), 0);
-    const allTimePaid = allPayments
-      .filter(p => p.student_id === detailStudent.id)
-      .reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
+    const allTimeIncome = allStudentLessons.reduce((acc, l) => acc + getLessonTotal(l.hours, l.hourly_rate), 0);
+    const allTimePaid = allStudentPayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
 
     return {
       lessons: studentLessons,
       groupedDays,
       payments: studentPayments,
+      monthlySummaryPills,
       totalLessons: studentLessons.length,
       totalMinutes,
       totalIncome,
@@ -883,7 +1003,7 @@ export default function App() {
       balance: totalIncome - totalPaid,
       allTimeBalance: allTimeIncome - allTimePaid,
     };
-  }, [detailStudent, detailPeriodScope, monthLessons, allLessons, monthPayments, allPayments]);
+  }, [detailStudent, detailPeriodScope, detailMonth, detailYear, allLessons, allPayments]);
 
   // Tek Öğrenci Ders & Ödeme Dökümünü WhatsApp Mesajı Olarak Kopyala
   const handleCopyStudentDetail = async () => {
@@ -895,7 +1015,7 @@ export default function App() {
 
     const periodTitle =
       detailPeriodScope === 'month'
-        ? `${MONTH_NAMES[selectedMonth - 1]} ${selectedYear}`
+        ? `${MONTH_NAMES[detailMonth - 1]} ${detailYear}`
         : 'Tüm Zamanlar';
 
     let msg = `📅 *${periodTitle} - ${detailStudent.name} Ders Dökümü*\n\n`;
@@ -1047,22 +1167,43 @@ export default function App() {
             {session.user.user_metadata?.full_name || 'ÖĞRETMEN ASİSTANI'}
           </Text>
 
-          {/* AY VE YIL SEÇİCİ DROPDOWN BUTONU */}
-          <TouchableOpacity
-            style={styles.headerMonthSelector}
-            onPress={() => setIsMonthPickerOpen(true)}
-            activeOpacity={0.7}
-          >
-            <Text style={[styles.headerTitle, isDarkMode && { color: '#F8FAFC' }]}>
-              {MONTH_NAMES[selectedMonth - 1]} {selectedYear}
-            </Text>
-            <Ionicons
-              name="chevron-down"
-              size={18}
-              color={isDarkMode ? '#818CF8' : '#4F46E5'}
-              style={{ marginLeft: 4, marginTop: 4 }}
-            />
-          </TouchableOpacity>
+          {/* AY VE YIL SEÇİCİ (< Aralık 2026 ▾ >) */}
+          <View style={styles.headerMonthRow}>
+            <TouchableOpacity
+              style={[styles.headerMonthStepBtn, isDarkMode && { backgroundColor: '#334155' }]}
+              onPress={() => changeSelectedMonthBy(-1)}
+              activeOpacity={0.7}
+            >
+              <Ionicons name="chevron-back" size={16} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.headerMonthSelector}
+              onPress={() => {
+                setPickerYear(selectedYear);
+                setIsMonthPickerOpen(true);
+              }}
+              activeOpacity={0.7}
+            >
+              <Text style={[styles.headerTitle, isDarkMode && { color: '#F8FAFC' }]}>
+                {MONTH_NAMES[selectedMonth - 1]} {selectedYear}
+              </Text>
+              <Ionicons
+                name="chevron-down"
+                size={16}
+                color={isDarkMode ? '#818CF8' : '#4F46E5'}
+                style={{ marginLeft: 3, marginTop: 2 }}
+              />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.headerMonthStepBtn, isDarkMode && { backgroundColor: '#334155' }]}
+              onPress={() => changeSelectedMonthBy(1)}
+              activeOpacity={0.7}
+            >
+              <Ionicons name="chevron-forward" size={16} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+            </TouchableOpacity>
+          </View>
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
           <TouchableOpacity
@@ -2512,34 +2653,60 @@ export default function App() {
                   </TouchableOpacity>
                 </View>
 
-                {/* Dönem Geçişi (Seçili Ay / Tüm Zamanlar) */}
-                <View style={styles.periodPillRow}>
-                  <TouchableOpacity
-                    style={[
-                      styles.periodPill,
-                      isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
-                      detailPeriodScope === 'month' && styles.periodPillActive,
-                    ]}
-                    onPress={() => setDetailPeriodScope('month')}
-                  >
-                    <Text
+                {/* Ay / Yıl Geçiş Çubuğu (◀ Aralık 2026 ▶ | Tümü) */}
+                <View style={styles.detailMonthBar}>
+                  <View style={styles.detailMonthStepper}>
+                    <TouchableOpacity
                       style={[
-                        styles.periodPillText,
-                        isDarkMode && { color: '#CBD5E1' },
-                        detailPeriodScope === 'month' && styles.periodPillTextActive,
+                        styles.dayStepBtn,
+                        isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
                       ]}
+                      onPress={() => changeDetailMonthBy(-1)}
+                      activeOpacity={0.7}
                     >
-                      📅 {MONTH_NAMES[selectedMonth - 1]} {selectedYear}
-                    </Text>
-                  </TouchableOpacity>
+                      <Ionicons name="chevron-back" size={16} color={isDarkMode ? '#E2E8F0' : '#334155'} />
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.detailMonthCenterBtn,
+                        isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                        detailPeriodScope === 'month' && styles.periodPillActive,
+                      ]}
+                      onPress={() => setDetailPeriodScope('month')}
+                      activeOpacity={0.75}
+                    >
+                      <Text
+                        style={[
+                          styles.periodPillText,
+                          isDarkMode && { color: '#CBD5E1' },
+                          detailPeriodScope === 'month' && styles.periodPillTextActive,
+                        ]}
+                      >
+                        📅 {MONTH_NAMES[detailMonth - 1]} {detailYear}
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.dayStepBtn,
+                        isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                      ]}
+                      onPress={() => changeDetailMonthBy(1)}
+                      activeOpacity={0.7}
+                    >
+                      <Ionicons name="chevron-forward" size={16} color={isDarkMode ? '#E2E8F0' : '#334155'} />
+                    </TouchableOpacity>
+                  </View>
 
                   <TouchableOpacity
                     style={[
-                      styles.periodPill,
+                      styles.detailAllTimeBtn,
                       isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
                       detailPeriodScope === 'all' && styles.periodPillActive,
                     ]}
                     onPress={() => setDetailPeriodScope('all')}
+                    activeOpacity={0.75}
                   >
                     <Text
                       style={[
@@ -2548,10 +2715,54 @@ export default function App() {
                         detailPeriodScope === 'all' && styles.periodPillTextActive,
                       ]}
                     >
-                      🗓️ Tüm Zamanlar
+                      Tümü
                     </Text>
                   </TouchableOpacity>
                 </View>
+
+                {/* Öğrencinin Ders Yaptığı Aylar Hızlı Özet Şeridi (Kas '26 • Ara '26 • Oca '27...) */}
+                {detailStudentData.monthlySummaryPills.length > 0 && (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={{ marginBottom: 10, flexGrow: 0 }}
+                    contentContainerStyle={{ gap: 6 }}
+                  >
+                    {detailStudentData.monthlySummaryPills.map(mp => {
+                      const isActive =
+                        detailPeriodScope === 'month' &&
+                        detailMonth === mp.month &&
+                        detailYear === mp.year;
+                      const shortYear = String(mp.year).slice(-2);
+                      return (
+                        <TouchableOpacity
+                          key={mp.ym}
+                          style={[
+                            styles.detailMonthQuickChip,
+                            isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                            isActive && styles.detailMonthQuickChipActive,
+                          ]}
+                          onPress={() => {
+                            setDetailPeriodScope('month');
+                            setDetailMonth(mp.month);
+                            setDetailYear(mp.year);
+                          }}
+                          activeOpacity={0.75}
+                        >
+                          <Text
+                            style={[
+                              styles.detailMonthQuickChipText,
+                              isDarkMode && { color: '#CBD5E1' },
+                              isActive && styles.detailMonthQuickChipTextActive,
+                            ]}
+                          >
+                            {MONTH_SHORT_NAMES[mp.month - 1]} '{shortYear} • {mp.count} ders
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+                )}
 
                 {/* Özet KPI Şeridi */}
                 <View style={[styles.detailSummaryBox, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }]}>
@@ -2926,6 +3137,15 @@ export default function App() {
                 multiline
               />
 
+              {paymentError && (
+                <View style={[styles.inlineErrorBox, isDarkMode && { backgroundColor: '#450A0A', borderColor: '#B91C1C' }]}>
+                  <Ionicons name="alert-circle-outline" size={18} color={isDarkMode ? '#FCA5A5' : '#DC2626'} />
+                  <Text style={[styles.inlineErrorText, isDarkMode && { color: '#FECACA' }]}>
+                    {paymentError}
+                  </Text>
+                </View>
+              )}
+
               <TouchableOpacity
                 style={[styles.saveBtn, { backgroundColor: '#059669' }, submitting && { opacity: 0.6 }]}
                 onPress={handleSavePayment}
@@ -2944,27 +3164,73 @@ export default function App() {
         </View>
       </Modal>
 
-      {/* MODAL: AY SEÇİCİ (MODERN SELECT POPUP) */}
+      {/* MODAL: AY VE YIL SEÇİCİ (MODERN SELECT POPUP) */}
       <Modal visible={isMonthPickerOpen} animationType="fade" transparent>
         <TouchableOpacity
           style={styles.modalOverlay}
           activeOpacity={1}
           onPress={() => setIsMonthPickerOpen(false)}
         >
-          <View style={[styles.monthPickerCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}>
+          <View
+            style={[styles.monthPickerCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}
+            onStartShouldSetResponder={() => true}
+          >
             <View style={styles.monthPickerHeader}>
               <Text style={[styles.monthPickerTitle, isDarkMode && { color: '#F8FAFC' }]}>
-                Dönem Seçin ({selectedYear})
+                Dönem Seçin
               </Text>
-              <TouchableOpacity onPress={() => setIsMonthPickerOpen(false)}>
-                <Ionicons name="close" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                {(selectedMonth !== currentRealDate.getMonth() + 1 ||
+                  selectedYear !== currentRealDate.getFullYear()) && (
+                  <TouchableOpacity
+                    style={[styles.todayShortcutBtn, isDarkMode && { backgroundColor: '#312E81' }]}
+                    onPress={() => {
+                      setSelectedMonth(currentRealDate.getMonth() + 1);
+                      setSelectedYear(currentRealDate.getFullYear());
+                      setSelectedDateFilter(null);
+                      setIsCalendarOpen(false);
+                      setIsMonthPickerOpen(false);
+                    }}
+                  >
+                    <Text style={[styles.todayShortcutText, isDarkMode && { color: '#C7D2FE' }]}>
+                      Bu Ay
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity onPress={() => setIsMonthPickerOpen(false)}>
+                  <Ionicons name="close" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* Yıl Değiştirici (◀ 2026 ▶ -> 2027, 2028...) */}
+            <View style={[styles.yearPickerRow, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }]}>
+              <TouchableOpacity
+                style={[styles.yearStepBtn, isDarkMode && { backgroundColor: '#1E293B' }]}
+                onPress={() => setPickerYear(prev => prev - 1)}
+                activeOpacity={0.7}
+              >
+                <Ionicons name="chevron-back" size={18} color={isDarkMode ? '#E2E8F0' : '#334155'} />
+              </TouchableOpacity>
+
+              <Text style={[styles.yearPickerTitle, isDarkMode && { color: '#F8FAFC' }]}>
+                {pickerYear}
+              </Text>
+
+              <TouchableOpacity
+                style={[styles.yearStepBtn, isDarkMode && { backgroundColor: '#1E293B' }]}
+                onPress={() => setPickerYear(prev => prev + 1)}
+                activeOpacity={0.7}
+              >
+                <Ionicons name="chevron-forward" size={18} color={isDarkMode ? '#E2E8F0' : '#334155'} />
               </TouchableOpacity>
             </View>
 
             <View style={styles.monthGrid}>
               {MONTH_NAMES.map((mName, idx) => {
                 const mNum = idx + 1;
-                const isSelected = selectedMonth === mNum;
+                const isSelected = selectedMonth === mNum && selectedYear === pickerYear;
+                const countInMonth = lessonCountsForPickerYear[mNum] || 0;
                 return (
                   <TouchableOpacity
                     key={mName}
@@ -2975,6 +3241,7 @@ export default function App() {
                     ]}
                     onPress={() => {
                       setSelectedMonth(mNum);
+                      setSelectedYear(pickerYear);
                       setSelectedDateFilter(null);
                       setIsCalendarOpen(false);
                       setIsMonthPickerOpen(false);
@@ -2989,6 +3256,17 @@ export default function App() {
                     >
                       {mName}
                     </Text>
+                    {countInMonth > 0 && (
+                      <Text
+                        style={[
+                          styles.monthGridCount,
+                          isDarkMode && { color: '#818CF8' },
+                          isSelected && { color: '#E0E7FF' },
+                        ]}
+                      >
+                        {countInMonth} ders
+                      </Text>
+                    )}
                   </TouchableOpacity>
                 );
               })}
@@ -3030,11 +3308,25 @@ const styles = StyleSheet.create({
     color: '#0F172A',
     marginTop: 2,
   },
+  headerMonthRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 2,
+  },
+  headerMonthStepBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   headerMonthSelector: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 2,
-    paddingRight: 6,
+    paddingHorizontal: 4,
     borderRadius: 8,
   },
   addBtn: {
@@ -4276,5 +4568,114 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: '#FFFFFF',
+  },
+  detailMonthBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8,
+  },
+  detailMonthStepper: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  detailMonthCenterBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+  },
+  detailAllTimeBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+  },
+  detailMonthQuickChip: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+  },
+  detailMonthQuickChipActive: {
+    backgroundColor: '#EEF2FF',
+    borderColor: '#4F46E5',
+  },
+  detailMonthQuickChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  detailMonthQuickChipTextActive: {
+    color: '#4F46E5',
+  },
+  inlineErrorBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 10,
+    padding: 10,
+    marginTop: 12,
+  },
+  inlineErrorText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#B91C1C',
+  },
+  yearPickerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    padding: 6,
+    marginBottom: 14,
+  },
+  yearStepBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  yearPickerTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  todayShortcutBtn: {
+    backgroundColor: '#EEF2FF',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  todayShortcutText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#4F46E5',
+  },
+  monthGridCount: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#4F46E5',
+    marginTop: 3,
   },
 });
