@@ -85,7 +85,7 @@ const formatTurkishDate = (dateStr: string, shortMonth = false) => {
   return `${day} ${monthLabel}`;
 };
 
-const formatTurkishDateWithDay = (dateStr: string) => {
+const formatTurkishDateWithDay = (dateStr: string, includeYear = false) => {
   const parts = dateStr.split('-');
   if (parts.length !== 3) return dateStr;
   const year = parseInt(parts[0], 10);
@@ -93,6 +93,10 @@ const formatTurkishDateWithDay = (dateStr: string) => {
   const day = parseInt(parts[2], 10);
   const localDate = new Date(year, monthIdx, day);
   const weekday = WEEKDAY_SHORT_NAMES[(localDate.getDay() + 6) % 7] || '';
+  if (includeYear) {
+    const shortMonth = MONTH_SHORT_NAMES[monthIdx] || parts[1];
+    return `${day} ${shortMonth} ${year} ${weekday}`;
+  }
   const monthLabel = MONTH_NAMES[monthIdx] || parts[1];
   return `${day} ${monthLabel} ${weekday}`;
 };
@@ -103,6 +107,250 @@ const shiftMonthYear = (month: number, year: number, delta: number) => {
   const nextMonth = ((total % 12) + 12) % 12 + 1;
   return { month: nextMonth, year: nextYear };
 };
+
+// YYYY-MM-DD veya YYYY-M-D tarihini doğrular ve normalize eder (örn. 2027-02-29 gibi geçersiz günleri engeller)
+const normalizeAndValidateDate = (raw: string): string | null => {
+  const trimmed = raw.trim();
+  const match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
+  if (!match) return null;
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  const day = parseInt(match[3], 10);
+  if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const check = new Date(year, month - 1, day);
+  if (check.getFullYear() !== year || check.getMonth() + 1 !== month || check.getDate() !== day) {
+    return null;
+  }
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+};
+
+const shiftDateByDays = (dateStr: string, deltaDays: number): string => {
+  const normalized = normalizeAndValidateDate(dateStr);
+  const base = normalized
+    ? new Date(
+        parseInt(normalized.slice(0, 4), 10),
+        parseInt(normalized.slice(5, 7), 10) - 1,
+        parseInt(normalized.slice(8, 10), 10)
+      )
+    : new Date();
+  base.setDate(base.getDate() + deltaDays);
+  return formatLocalDate(base);
+};
+
+// Supabase 1.000 satır limitine takılmadan tüm kayıtları sayfalı çeken yardımcı
+const fetchAllPaginated = async <T,>(
+  buildQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>
+): Promise<{ data: T[]; error: any }> => {
+  const pageSize = 1000;
+  let allRows: T[] = [];
+  let from = 0;
+  while (true) {
+    const { data, error } = await buildQuery(from, from + pageSize - 1);
+    if (error) return { data: allRows, error };
+    if (!data || data.length === 0) break;
+    allRows = allRows.concat(data);
+    if (data.length < pageSize) break;
+    from += pageSize;
+  }
+  return { data: allRows, error: null };
+};
+
+// Ders ve Ödeme modalları için kaydırmasız, takvimli tarih seçici bileşeni
+function InlineDatePicker({
+  value,
+  onChange,
+  isDarkMode,
+}: {
+  value: string;
+  onChange: (nextDate: string) => void;
+  isDarkMode: boolean;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const parsed = normalizeAndValidateDate(value);
+  const todayIso = formatLocalDate(new Date());
+
+  const initYear = parsed ? parseInt(parsed.slice(0, 4), 10) : new Date().getFullYear();
+  const initMonth = parsed ? parseInt(parsed.slice(5, 7), 10) : new Date().getMonth() + 1;
+
+  const [viewYear, setViewYear] = useState(initYear);
+  const [viewMonth, setViewMonth] = useState(initMonth);
+
+  const toggleOpen = () => {
+    if (!isOpen) {
+      setViewYear(initYear);
+      setViewMonth(initMonth);
+    }
+    setIsOpen(prev => !prev);
+  };
+
+  const weeks = useMemo(() => {
+    const daysInMonth = new Date(viewYear, viewMonth, 0).getDate();
+    const firstOffset = (new Date(viewYear, viewMonth - 1, 1).getDay() + 6) % 7;
+    const mStr = String(viewMonth).padStart(2, '0');
+    const cells: Array<{ day: number; dateStr: string } | null> = [];
+    for (let i = 0; i < firstOffset; i++) cells.push(null);
+    for (let d = 1; d <= daysInMonth; d++) {
+      cells.push({ day: d, dateStr: `${viewYear}-${mStr}-${String(d).padStart(2, '0')}` });
+    }
+    while (cells.length % 7 !== 0) cells.push(null);
+    const out: Array<Array<{ day: number; dateStr: string } | null>> = [];
+    for (let i = 0; i < cells.length; i += 7) out.push(cells.slice(i, i + 7));
+    return out;
+  }, [viewYear, viewMonth]);
+
+  return (
+    <View>
+      <View style={styles.inlineDateRow}>
+        <TouchableOpacity
+          style={[styles.inlineDateStepBtn, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }]}
+          onPress={() => onChange(shiftDateByDays(value, -1))}
+          activeOpacity={0.7}
+        >
+          <Ionicons name="chevron-back" size={16} color={isDarkMode ? '#E2E8F0' : '#334155'} />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[
+            styles.inlineDateDisplayBtn,
+            isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+            isOpen && (isDarkMode ? { borderColor: '#6366F1', backgroundColor: '#312E81' } : { borderColor: '#4F46E5', backgroundColor: '#EEF2FF' }),
+          ]}
+          onPress={toggleOpen}
+          activeOpacity={0.75}
+        >
+          <Ionicons
+            name="calendar-outline"
+            size={15}
+            color={isOpen ? (isDarkMode ? '#C7D2FE' : '#4F46E5') : (isDarkMode ? '#818CF8' : '#4F46E5')}
+          />
+          <Text
+            style={[
+              styles.inlineDateDisplayText,
+              isDarkMode && { color: '#F8FAFC' },
+              isOpen && !isDarkMode && { color: '#4F46E5' },
+            ]}
+            numberOfLines={1}
+          >
+            {parsed ? formatTurkishDateWithDay(parsed, true) : (value || 'Tarih seç')}
+          </Text>
+          <Ionicons
+            name={isOpen ? 'chevron-up' : 'chevron-down'}
+            size={14}
+            color={isDarkMode ? '#94A3B8' : '#64748B'}
+          />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.inlineDateStepBtn, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }]}
+          onPress={() => onChange(shiftDateByDays(value, 1))}
+          activeOpacity={0.7}
+        >
+          <Ionicons name="chevron-forward" size={16} color={isDarkMode ? '#E2E8F0' : '#334155'} />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.inlineDateTodayBtn, isDarkMode && { backgroundColor: '#312E81', borderColor: '#6366F1' }]}
+          onPress={() => {
+            onChange(todayIso);
+            setIsOpen(false);
+          }}
+          activeOpacity={0.75}
+        >
+          <Text style={[styles.inlineDateTodayText, isDarkMode && { color: '#C7D2FE' }]}>Bugün</Text>
+        </TouchableOpacity>
+      </View>
+
+      {isOpen && (
+        <View style={[styles.inlineCalendarCard, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }]}>
+          <View style={styles.inlineCalendarHeader}>
+            <TouchableOpacity
+              style={[styles.inlineCalendarNavBtn, isDarkMode && { backgroundColor: '#1E293B' }]}
+              onPress={() => {
+                const prev = shiftMonthYear(viewMonth, viewYear, -1);
+                setViewMonth(prev.month);
+                setViewYear(prev.year);
+              }}
+            >
+              <Ionicons name="chevron-back" size={16} color={isDarkMode ? '#E2E8F0' : '#334155'} />
+            </TouchableOpacity>
+
+            <Text style={[styles.inlineCalendarMonthTitle, isDarkMode && { color: '#F8FAFC' }]}>
+              {MONTH_NAMES[viewMonth - 1]} {viewYear}
+            </Text>
+
+            <TouchableOpacity
+              style={[styles.inlineCalendarNavBtn, isDarkMode && { backgroundColor: '#1E293B' }]}
+              onPress={() => {
+                const next = shiftMonthYear(viewMonth, viewYear, 1);
+                setViewMonth(next.month);
+                setViewYear(next.year);
+              }}
+            >
+              <Ionicons name="chevron-forward" size={16} color={isDarkMode ? '#E2E8F0' : '#334155'} />
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.calendarWeekRow}>
+            {WEEKDAY_SHORT_NAMES.map(dn => (
+              <Text key={dn} style={[styles.calendarWeekdayText, isDarkMode && { color: '#94A3B8' }]}>
+                {dn}
+              </Text>
+            ))}
+          </View>
+
+          {weeks.map((week, wIdx) => (
+            <View key={`ip-w-${wIdx}`} style={styles.calendarWeekRow}>
+              {week.map((cell, cIdx) => {
+                if (!cell) {
+                  return <View key={`ip-e-${wIdx}-${cIdx}`} style={styles.inlineCalCellEmpty} />;
+                }
+                const isSelected = parsed === cell.dateStr;
+                const isToday = todayIso === cell.dateStr;
+                return (
+                  <TouchableOpacity
+                    key={cell.dateStr}
+                    style={[
+                      styles.inlineCalCell,
+                      isToday && !isSelected && (isDarkMode ? styles.calendarDayCellTodayDark : styles.calendarDayCellToday),
+                      isSelected && styles.calendarDayCellSelected,
+                    ]}
+                    onPress={() => {
+                      onChange(cell.dateStr);
+                      setIsOpen(false);
+                    }}
+                    activeOpacity={0.7}
+                  >
+                    <Text
+                      style={[
+                        styles.inlineCalCellText,
+                        isDarkMode && { color: '#CBD5E1' },
+                        isSelected && { color: '#FFFFFF', fontWeight: '800' },
+                      ]}
+                    >
+                      {cell.day}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          ))}
+
+          {/* İsteğe bağlı manuel tarih yazma alanı */}
+          <TextInput
+            style={[
+              styles.inlineDateManualInput,
+              isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155', color: '#F8FAFC' },
+            ]}
+            value={value}
+            onChangeText={onChange}
+            placeholder={todayIso}
+            placeholderTextColor="#64748B"
+          />
+        </View>
+      )}
+    </View>
+  );
+}
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
@@ -212,23 +460,29 @@ export default function App() {
       if (sErr) throw sErr;
       if (sData) setStudents(sData);
 
-      // 2. Tüm Dersler (Sadece kendi dersleri)
-      const { data: lData, error: lErr } = await supabase
-        .from('lessons')
-        .select('*, students(*)')
-        .eq('user_id', session.user.id)
-        .order('lesson_date', { ascending: false })
-        .order('created_at', { ascending: false });
+      // 2. Tüm Dersler (1.000 satır limitine takılmadan sayfalı çekim)
+      const { data: lData, error: lErr } = await fetchAllPaginated<Lesson>((from, to) =>
+        supabase
+          .from('lessons')
+          .select('*, students(*)')
+          .eq('user_id', session.user.id)
+          .order('lesson_date', { ascending: false })
+          .order('created_at', { ascending: false })
+          .range(from, to)
+      );
       if (lErr) throw lErr;
-      if (lData) setAllLessons(lData as any);
+      setAllLessons(lData);
 
-      // 3. Ödemeler (Tablo henüz kurulmadıysa diğer ekranları etkilemeden güvenli yakala)
-      const { data: pData, error: pErr } = await supabase
-        .from('payments')
-        .select('*, students(*)')
-        .eq('user_id', session.user.id)
-        .order('payment_date', { ascending: false })
-        .order('created_at', { ascending: false });
+      // 3. Ödemeler (1.000 satır limitine takılmadan sayfalı çekim + tablo yoksa güvenli yakala)
+      const { data: pData, error: pErr } = await fetchAllPaginated<Payment>((from, to) =>
+        supabase
+          .from('payments')
+          .select('*, students(*)')
+          .eq('user_id', session.user.id)
+          .order('payment_date', { ascending: false })
+          .order('created_at', { ascending: false })
+          .range(from, to)
+      );
 
       if (pErr) {
         const msg = (pErr.message || '').toLowerCase();
@@ -245,7 +499,7 @@ export default function App() {
         }
       } else {
         setPaymentsTableMissing(false);
-        if (pData) setAllPayments(pData as any);
+        setAllPayments(pData);
       }
     } catch (err: any) {
       Alert.alert('Hata', err.message || 'Veriler yüklenemedi');
@@ -409,6 +663,16 @@ export default function App() {
     setLessonModalVisible(true);
   };
 
+  // Seçili döneme göre akıllı varsayılan tarih (farklı ay/yıldayken yanlış yıla yazmayı önler)
+  const getSmartDefaultDate = () => {
+    if (selectedDateFilter) return selectedDateFilter;
+    const now = new Date();
+    if (selectedMonth === now.getMonth() + 1 && selectedYear === now.getFullYear()) {
+      return formatLocalDate(now);
+    }
+    return `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-01`;
+  };
+
   // Yeni Ders Penceresini Aç
   const openNewLessonModal = (preselected?: Student) => {
     const defaultStudent = preselected || (students.find(s => s.is_active) || null);
@@ -416,7 +680,7 @@ export default function App() {
     setSelectedStudent(defaultStudent);
     setStudentSearchQuery('');
     setIsDropdownOpen(false);
-    setLessonDate(selectedDateFilter || formatLocalDate(new Date()));
+    setLessonDate(getSmartDefaultDate());
     setLessonHours('1');
     setLessonRate(defaultStudent ? String(defaultStudent.hourly_rate) : '1000');
     setLessonNotes('');
@@ -427,6 +691,11 @@ export default function App() {
   const handleSaveLesson = async () => {
     if (!selectedStudent) {
       Alert.alert('Uyarı', 'Lütfen bir öğrenci seçin');
+      return;
+    }
+    const validLessonDate = normalizeAndValidateDate(lessonDate);
+    if (!validLessonDate) {
+      Alert.alert('Uyarı', 'Lütfen geçerli bir tarih seçin (YYYY-AA-GG)');
       return;
     }
     const hoursNum = parseFloat(lessonHours);
@@ -448,7 +717,7 @@ export default function App() {
           .from('lessons')
           .update({
             student_id: selectedStudent.id,
-            lesson_date: lessonDate,
+            lesson_date: validLessonDate,
             hours: hoursNum,
             hourly_rate: rateNum,
             notes: lessonNotes.trim() || null,
@@ -463,7 +732,7 @@ export default function App() {
           .insert({
             user_id: session?.user?.id,
             student_id: selectedStudent.id,
-            lesson_date: lessonDate,
+            lesson_date: validLessonDate,
             hours: hoursNum,
             hourly_rate: rateNum,
             notes: lessonNotes.trim() || null,
@@ -643,7 +912,7 @@ export default function App() {
     setIsPaymentDropdownOpen(false);
     setPaymentPayerName('');
     setPaymentAmount(suggestedAmount && suggestedAmount > 0 ? String(Math.round(suggestedAmount)) : '');
-    setPaymentDate(formatLocalDate(new Date()));
+    setPaymentDate(getSmartDefaultDate());
     setPaymentMethod('Nakit');
     setPaymentNotes('');
     setPaymentError(null);
@@ -694,6 +963,14 @@ export default function App() {
       return;
     }
 
+    const validPaymentDate = normalizeAndValidateDate(paymentDate);
+    if (!validPaymentDate) {
+      const msg = 'Lütfen geçerli bir ödeme tarihi seçin (YYYY-AA-GG).';
+      setPaymentError(msg);
+      Alert.alert('Uyarı', msg);
+      return;
+    }
+
     setSubmitting(true);
     try {
       const payerTrimmed = paymentPayerName.trim();
@@ -702,7 +979,7 @@ export default function App() {
         student_id: paymentStudent ? paymentStudent.id : null,
         payer_name: payerTrimmed || null,
         amount: amountNum,
-        payment_date: paymentDate.trim() || formatLocalDate(new Date()),
+        payment_date: validPaymentDate,
         payment_method: paymentMethod,
         notes: notesTrimmed || null,
       };
@@ -1022,7 +1299,7 @@ export default function App() {
 
     detailStudentData.groupedDays.forEach(day => {
       const lessonCountNote = day.lessons.length > 1 ? ` (${day.lessons.length} ders)` : '';
-      msg += `• ${formatTurkishDateWithDay(day.dateStr)}${lessonCountNote}: ${formatMinutes(day.totalMinutes, false)} — ${day.totalIncome.toLocaleString('tr-TR')} TL\n`;
+      msg += `• ${formatTurkishDateWithDay(day.dateStr, detailPeriodScope === 'all')}${lessonCountNote}: ${formatMinutes(day.totalMinutes, false)} — ${day.totalIncome.toLocaleString('tr-TR')} TL\n`;
     });
 
     msg += `\n*Toplam:* ${detailStudentData.totalLessons} ders (${formatMinutes(detailStudentData.totalMinutes, false)})`;
@@ -1536,7 +1813,7 @@ export default function App() {
                       <Text style={[styles.sectionHeaderTitle, isDarkMode && { color: '#E2E8F0' }]}>
                         {selectedDateFilter
                           ? `📅 ${formatTurkishDate(selectedDateFilter)} Dersleri`
-                          : `📅 ${MONTH_NAMES[selectedMonth - 1]} Ayı Tüm Dersler`}
+                          : `📅 ${MONTH_NAMES[selectedMonth - 1]} ${selectedYear} Tüm Dersler`}
                       </Text>
                       {selectedDateFilter && filteredLessons.length > 0 && (
                         <Text style={[styles.daySummaryInline, isDarkMode && { color: '#34D399' }]}>
@@ -1844,7 +2121,7 @@ export default function App() {
                           paymentsPeriodScope === 'month' && styles.periodPillTextActive,
                         ]}
                       >
-                        {MONTH_NAMES[selectedMonth - 1]} ({monthPayments.length})
+                        {MONTH_SHORT_NAMES[selectedMonth - 1]} '{String(selectedYear).slice(-2)} ({monthPayments.length})
                       </Text>
                     </TouchableOpacity>
 
@@ -1913,7 +2190,7 @@ export default function App() {
                               {primaryTitle}
                             </Text>
                             <Text style={[styles.lessonDate, isDarkMode && { color: '#94A3B8' }]}>
-                              {formatTurkishDateWithDay(p.payment_date)} • {p.payment_method || 'Nakit'}
+                              {formatTurkishDateWithDay(p.payment_date, paymentsPeriodScope === 'all')} • {p.payment_method || 'Nakit'}
                             </Text>
                             {p.notes ? (
                               <Text style={[styles.lessonNotes, isDarkMode && { color: '#CBD5E1' }]}>
@@ -1990,7 +2267,7 @@ export default function App() {
                           balancesPeriodScope === 'month' && styles.periodPillTextActive,
                         ]}
                       >
-                        Sadece {MONTH_NAMES[selectedMonth - 1]}
+                        Sadece {MONTH_SHORT_NAMES[selectedMonth - 1]} '{String(selectedYear).slice(-2)}
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -2368,6 +2645,7 @@ export default function App() {
               </TouchableOpacity>
             </View>
 
+            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             {/* Öğrenci Seçimi (Aramalı Dropdown / Select Menü) */}
             <Text style={[styles.inputLabel, isDarkMode && { color: '#CBD5E1' }]}>Öğrenci Seç:</Text>
 
@@ -2449,14 +2727,12 @@ export default function App() {
               </View>
             )}
 
-            {/* Tarih Girişi */}
-            <Text style={[styles.inputLabel, isDarkMode && { color: '#CBD5E1' }]}>Tarih (YYYY-MM-DD):</Text>
-            <TextInput
-              style={[styles.input, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', color: '#F8FAFC' }]}
+            {/* Tarih Seçici (Takvimli & Ok Tuşlu) */}
+            <Text style={[styles.inputLabel, isDarkMode && { color: '#CBD5E1' }]}>Ders Tarihi:</Text>
+            <InlineDatePicker
               value={lessonDate}
-              onChangeText={setLessonDate}
-              placeholder="2026-11-02"
-              placeholderTextColor="#64748B"
+              onChange={setLessonDate}
+              isDarkMode={isDarkMode}
             />
 
             {/* Ders Süresi */}
@@ -2533,6 +2809,7 @@ export default function App() {
                 </Text>
               )}
             </TouchableOpacity>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -2720,14 +2997,9 @@ export default function App() {
                   </TouchableOpacity>
                 </View>
 
-                {/* Öğrencinin Ders Yaptığı Aylar Hızlı Özet Şeridi (Kas '26 • Ara '26 • Oca '27...) */}
+                {/* Öğrencinin Ders Yaptığı Aylar Hızlı Özet Çipleri (Kaydırmasız Çok Satırlı Grid) */}
                 {detailStudentData.monthlySummaryPills.length > 0 && (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    style={{ marginBottom: 10, flexGrow: 0 }}
-                    contentContainerStyle={{ gap: 6 }}
-                  >
+                  <View style={styles.detailMonthChipsWrap}>
                     {detailStudentData.monthlySummaryPills.map(mp => {
                       const isActive =
                         detailPeriodScope === 'month' &&
@@ -2761,7 +3033,7 @@ export default function App() {
                         </TouchableOpacity>
                       );
                     })}
-                  </ScrollView>
+                  </View>
                 )}
 
                 {/* Özet KPI Şeridi */}
@@ -2824,7 +3096,7 @@ export default function App() {
                         <View style={styles.detailDayHeader}>
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                             <Text style={[styles.detailDayTitle, isDarkMode && { color: '#F8FAFC' }]}>
-                              {formatTurkishDateWithDay(day.dateStr)}
+                              {formatTurkishDateWithDay(day.dateStr, detailPeriodScope === 'all')}
                             </Text>
                             {day.lessons.length > 1 && (
                               <View style={[styles.detailDayCountBadge, isDarkMode && { backgroundColor: '#312E81' }]}>
@@ -2888,7 +3160,7 @@ export default function App() {
                         <View style={styles.detailDayHeader}>
                           <View style={{ flex: 1 }}>
                             <Text style={[styles.detailDayTitle, isDarkMode && { color: '#F8FAFC' }]}>
-                              {formatTurkishDateWithDay(p.payment_date)} • {p.payment_method}
+                              {formatTurkishDateWithDay(p.payment_date, detailPeriodScope === 'all')} • {p.payment_method}
                             </Text>
                             {p.payer_name ? (
                               <Text style={[styles.detailLessonNote, isDarkMode && { color: '#94A3B8' }]}>
@@ -3083,14 +3355,12 @@ export default function App() {
                 placeholderTextColor="#64748B"
               />
 
-              {/* Tarih */}
-              <Text style={[styles.inputLabel, isDarkMode && { color: '#CBD5E1' }]}>Ödeme Tarihi (YYYY-MM-DD):</Text>
-              <TextInput
-                style={[styles.input, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', color: '#F8FAFC' }]}
+              {/* Tarih Seçici (Takvimli & Ok Tuşlu) */}
+              <Text style={[styles.inputLabel, isDarkMode && { color: '#CBD5E1' }]}>Ödeme Tarihi:</Text>
+              <InlineDatePicker
                 value={paymentDate}
-                onChangeText={setPaymentDate}
-                placeholder="2026-12-10"
-                placeholderTextColor="#64748B"
+                onChange={setPaymentDate}
+                isDarkMode={isDarkMode}
               />
 
               {/* Ödeme Yöntemi */}
@@ -4677,5 +4947,119 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#4F46E5',
     marginTop: 3,
+  },
+  detailMonthChipsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 10,
+  },
+  // InlineDatePicker Stilleri
+  inlineDateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginVertical: 2,
+  },
+  inlineDateStepBtn: {
+    width: 36,
+    height: 38,
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inlineDateDisplayBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 38,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  inlineDateDisplayText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  inlineDateTodayBtn: {
+    height: 38,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inlineDateTodayText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#4F46E5',
+  },
+  inlineCalendarCard: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 14,
+    padding: 10,
+    marginTop: 6,
+    marginBottom: 4,
+  },
+  inlineCalendarHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 6,
+  },
+  inlineCalendarNavBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inlineCalendarMonthTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  inlineCalCellEmpty: {
+    flex: 1,
+    height: 32,
+    marginHorizontal: 1,
+  },
+  inlineCalCell: {
+    flex: 1,
+    height: 32,
+    marginHorizontal: 1,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inlineCalCellText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#334155',
+  },
+  inlineDateManualInput: {
+    marginTop: 6,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 12,
+    color: '#0F172A',
+    textAlign: 'center',
   },
 });
