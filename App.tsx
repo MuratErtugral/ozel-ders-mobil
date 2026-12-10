@@ -18,7 +18,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { supabase } from './src/lib/supabase';
-import { Student, Lesson } from './src/types';
+import { Student, Lesson, Payment } from './src/types';
 import AuthScreen from './src/screens/AuthScreen';
 import type { Session, User } from '@supabase/supabase-js';
 
@@ -33,6 +33,8 @@ const MONTH_SHORT_NAMES = [
 ];
 
 const WEEKDAY_SHORT_NAMES = ['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz'];
+
+const PAYMENT_METHODS = ['Nakit', 'IBAN', 'Kurum', 'Diğer'];
 
 // 40 dakikalık sabit ücretli dersler DB'de hours = 0.67 olarak saklanır
 const FORTY_MIN_HOURS = 0.67;
@@ -83,6 +85,18 @@ const formatTurkishDate = (dateStr: string, shortMonth = false) => {
   return `${day} ${monthLabel}`;
 };
 
+const formatTurkishDateWithDay = (dateStr: string) => {
+  const parts = dateStr.split('-');
+  if (parts.length !== 3) return dateStr;
+  const year = parseInt(parts[0], 10);
+  const monthIdx = parseInt(parts[1], 10) - 1;
+  const day = parseInt(parts[2], 10);
+  const localDate = new Date(year, monthIdx, day);
+  const weekday = WEEKDAY_SHORT_NAMES[(localDate.getDay() + 6) % 7] || '';
+  const monthLabel = MONTH_NAMES[monthIdx] || parts[1];
+  return `${day} ${monthLabel} ${weekday}`;
+};
+
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -90,11 +104,13 @@ export default function App() {
   // Dark Mode Durumu (Varsayılan: Gece modu açık mı?)
   const [isDarkMode, setIsDarkMode] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'lessons' | 'students' | 'stats'>('lessons');
+  const [activeTab, setActiveTab] = useState<'lessons' | 'students' | 'payments' | 'stats'>('lessons');
 
   // Veri durumları
   const [students, setStudents] = useState<Student[]>([]);
   const [allLessons, setAllLessons] = useState<Lesson[]>([]);
+  const [allPayments, setAllPayments] = useState<Payment[]>([]);
+  const [paymentsTableMissing, setPaymentsTableMissing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -105,6 +121,26 @@ export default function App() {
   const [selectedDateFilter, setSelectedDateFilter] = useState<string | null>(null); // 'YYYY-MM-DD'
   const [studentFilter, setStudentFilter] = useState<'all' | 'active' | 'passive'>('active');
   const [statsViewMode, setStatsViewMode] = useState<'student' | 'source'>('student'); // 'student' veya 'source'
+  const [paymentsViewMode, setPaymentsViewMode] = useState<'ledger' | 'balances'>('ledger');
+  const [paymentsPeriodScope, setPaymentsPeriodScope] = useState<'month' | 'all'>('month');
+  const [balancesPeriodScope, setBalancesPeriodScope] = useState<'all' | 'month'>('all');
+  const [paymentSearchQuery, setPaymentSearchQuery] = useState('');
+
+  // Modal: Öğrenci Aylık Ders & Ödeme Karnesi
+  const [detailStudent, setDetailStudent] = useState<Student | null>(null);
+  const [detailPeriodScope, setDetailPeriodScope] = useState<'month' | 'all'>('month');
+
+  // Modal: Ödeme Ekle / Düzenle
+  const [paymentModalVisible, setPaymentModalVisible] = useState(false);
+  const [editingPayment, setEditingPayment] = useState<Payment | null>(null);
+  const [paymentStudent, setPaymentStudent] = useState<Student | null>(null);
+  const [paymentStudentSearch, setPaymentStudentSearch] = useState('');
+  const [isPaymentDropdownOpen, setIsPaymentDropdownOpen] = useState(false);
+  const [paymentPayerName, setPaymentPayerName] = useState('');
+  const [paymentAmount, setPaymentAmount] = useState('');
+  const [paymentDate, setPaymentDate] = useState(formatLocalDate(new Date()));
+  const [paymentMethod, setPaymentMethod] = useState('Nakit');
+  const [paymentNotes, setPaymentNotes] = useState('');
 
   // Ay Seçici Açılır Menü (Dropdown) Durumu
   const [isMonthPickerOpen, setIsMonthPickerOpen] = useState(false);
@@ -174,6 +210,32 @@ export default function App() {
         .order('created_at', { ascending: false });
       if (lErr) throw lErr;
       if (lData) setAllLessons(lData as any);
+
+      // 3. Ödemeler (Tablo henüz kurulmadıysa diğer ekranları etkilemeden güvenli yakala)
+      const { data: pData, error: pErr } = await supabase
+        .from('payments')
+        .select('*, students(*)')
+        .eq('user_id', session.user.id)
+        .order('payment_date', { ascending: false })
+        .order('created_at', { ascending: false });
+
+      if (pErr) {
+        const msg = (pErr.message || '').toLowerCase();
+        if (
+          pErr.code === '42P01' ||
+          pErr.code === 'PGRST205' ||
+          msg.includes('does not exist') ||
+          msg.includes('schema cache')
+        ) {
+          setPaymentsTableMissing(true);
+          setAllPayments([]);
+        } else {
+          console.warn('Ödemeler yüklenemedi:', pErr);
+        }
+      } else {
+        setPaymentsTableMissing(false);
+        if (pData) setAllPayments(pData as any);
+      }
     } catch (err: any) {
       Alert.alert('Hata', err.message || 'Veriler yüklenemedi');
     } finally {
@@ -538,17 +600,339 @@ export default function App() {
     }
   };
 
+  // Öğrenci Karne Modalını Aç
+  const openStudentDetail = (student: Student) => {
+    setDetailPeriodScope('month');
+    setDetailStudent(student);
+  };
+
+  // Ödeme Modalını Aç (Yeni)
+  const openNewPaymentModal = (preselectedStudent?: Student | null, suggestedAmount?: number) => {
+    setEditingPayment(null);
+    setPaymentStudent(preselectedStudent || null);
+    setPaymentStudentSearch('');
+    setIsPaymentDropdownOpen(false);
+    setPaymentPayerName('');
+    setPaymentAmount(suggestedAmount && suggestedAmount > 0 ? String(Math.round(suggestedAmount)) : '');
+    setPaymentDate(formatLocalDate(new Date()));
+    setPaymentMethod('Nakit');
+    setPaymentNotes('');
+    setPaymentModalVisible(true);
+  };
+
+  // Ödeme Modalını Aç (Düzenle)
+  const openEditPaymentModal = (payment: Payment) => {
+    setEditingPayment(payment);
+    const linkedStudent = payment.student_id
+      ? students.find(s => s.id === payment.student_id) || payment.students || null
+      : null;
+    setPaymentStudent(linkedStudent);
+    setPaymentStudentSearch('');
+    setIsPaymentDropdownOpen(false);
+    setPaymentPayerName(payment.payer_name || '');
+    setPaymentAmount(String(payment.amount));
+    setPaymentDate(payment.payment_date);
+    setPaymentMethod(payment.payment_method || 'Nakit');
+    setPaymentNotes(payment.notes || '');
+    setPaymentModalVisible(true);
+  };
+
+  // Ödeme Kaydet (Ekle veya Güncelle)
+  const handleSavePayment = async () => {
+    if (paymentsTableMissing) {
+      Alert.alert(
+        'Tablo Eksik',
+        'Ödemeler tablosu henüz Supabase veritabanında oluşturulmamış. supabase/payments.sql dosyasını Supabase SQL Editor üzerinden çalıştırın.'
+      );
+      return;
+    }
+
+    const amountNum = parseFloat(paymentAmount.replace(',', '.'));
+    if (isNaN(amountNum) || amountNum <= 0) {
+      Alert.alert('Uyarı', 'Lütfen geçerli bir ödeme tutarı girin');
+      return;
+    }
+    if (!paymentStudent && !paymentPayerName.trim() && !paymentNotes.trim()) {
+      Alert.alert('Uyarı', 'Lütfen bir öğrenci seçin ya da kimden/açıklama bilgisi yazın');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const payload = {
+        student_id: paymentStudent ? paymentStudent.id : null,
+        payer_name: paymentPayerName.trim() || null,
+        amount: amountNum,
+        payment_date: paymentDate.trim() || formatLocalDate(new Date()),
+        payment_method: paymentMethod,
+        notes: paymentNotes.trim() || null,
+      };
+
+      if (editingPayment) {
+        const { error } = await supabase
+          .from('payments')
+          .update(payload)
+          .eq('id', editingPayment.id);
+        if (error) throw error;
+        Alert.alert('Başarılı ✨', 'Ödeme kaydı güncellendi');
+      } else {
+        const { error } = await supabase
+          .from('payments')
+          .insert({
+            user_id: session?.user?.id,
+            ...payload,
+          });
+        if (error) throw error;
+        Alert.alert('Başarılı 💰', 'Ödeme kaydedildi');
+      }
+
+      setPaymentModalVisible(false);
+      fetchData();
+    } catch (err: any) {
+      Alert.alert('Hata', err.message || 'Ödeme kaydedilemedi');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Ödeme Sil
+  const executeDeletePayment = async (payment: Payment) => {
+    try {
+      const { data, error } = await supabase
+        .from('payments')
+        .delete()
+        .eq('id', payment.id)
+        .select();
+
+      if (error) {
+        Alert.alert('Silme Hatası', `${error.message} (${error.code || ''})`);
+        return;
+      }
+      if (!data || data.length === 0) {
+        Alert.alert('Uyarı', 'Ödeme kaydı silinemedi (yetki hatası veya kayıt bulunamadı).');
+        return;
+      }
+      Alert.alert('Silindi 🗑️', 'Ödeme kaydı silindi.');
+      fetchData();
+    } catch (err: any) {
+      Alert.alert('Hata', err.message || 'Ödeme silinirken hata oluştu');
+    }
+  };
+
+  const handleDeletePayment = (payment: Payment) => {
+    const label = payment.students?.name || payment.payer_name || 'Genel Ödeme';
+    const message = `${label} - ${Number(payment.amount).toLocaleString('tr-TR')} TL (${payment.payment_date}) ödeme kaydını silmek istediğinize emin misiniz?`;
+    if (typeof window !== 'undefined' && window.confirm) {
+      if (window.confirm(message)) {
+        executeDeletePayment(payment);
+      }
+    } else {
+      Alert.alert('Ödemeyi Sil', message, [
+        { text: 'Vazgeç', style: 'cancel' },
+        { text: 'Sil', style: 'destructive', onPress: () => executeDeletePayment(payment) },
+      ]);
+    }
+  };
+
   // Ay İstatistikleri
   const monthTotalIncome = monthLessons.reduce((acc, l) => acc + getLessonTotal(l.hours, l.hourly_rate), 0);
   const monthTotalMinutes = monthLessons.reduce((acc, l) => acc + getLessonMinutes(l.hours), 0);
 
+  // Seçili aya ait ödemeler
+  const monthPayments = useMemo(() => {
+    const monthStr = selectedMonth < 10 ? `0${selectedMonth}` : `${selectedMonth}`;
+    const prefix = `${selectedYear}-${monthStr}`;
+    return allPayments.filter(p => p.payment_date && p.payment_date.startsWith(prefix));
+  }, [allPayments, selectedMonth, selectedYear]);
+
+  const monthPaymentsTotal = useMemo(
+    () => monthPayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0),
+    [monthPayments]
+  );
+
+  // Ödeme Defteri listesi (aylık / tümü + arama filtresi)
+  const displayedPayments = useMemo(() => {
+    const base = paymentsPeriodScope === 'month' ? monthPayments : allPayments;
+    const q = paymentSearchQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(p => {
+      const sName = (p.students?.name || '').toLowerCase();
+      const payer = (p.payer_name || '').toLowerCase();
+      const note = (p.notes || '').toLowerCase();
+      const method = (p.payment_method || '').toLowerCase();
+      const date = (p.payment_date || '').toLowerCase();
+      return sName.includes(q) || payer.includes(q) || note.includes(q) || method.includes(q) || date.includes(q);
+    });
+  }, [paymentsPeriodScope, monthPayments, allPayments, paymentSearchQuery]);
+
+  // Öğrenci Bazlı Bakiye Hesabı (Hakediş - Alınan Ödeme)
+  const studentBalances = useMemo(() => {
+    const scopedLessons = balancesPeriodScope === 'month' ? monthLessons : allLessons;
+    const scopedPayments = balancesPeriodScope === 'month' ? monthPayments : allPayments;
+
+    const map: {
+      [studentId: string]: {
+        student: Student;
+        lessonCount: number;
+        totalMinutes: number;
+        totalIncome: number;
+        totalPaid: number;
+        balance: number;
+      };
+    } = {};
+
+    const ensureEntry = (studentId: string, fallbackStudent?: Student | null) => {
+      if (!map[studentId]) {
+        const found = students.find(s => s.id === studentId) || fallbackStudent;
+        if (!found) return null;
+        map[studentId] = {
+          student: found,
+          lessonCount: 0,
+          totalMinutes: 0,
+          totalIncome: 0,
+          totalPaid: 0,
+          balance: 0,
+        };
+      }
+      return map[studentId];
+    };
+
+    scopedLessons.forEach(l => {
+      const entry = ensureEntry(l.student_id, l.students);
+      if (!entry) return;
+      entry.lessonCount += 1;
+      entry.totalMinutes += getLessonMinutes(l.hours);
+      entry.totalIncome += getLessonTotal(l.hours, l.hourly_rate);
+    });
+
+    scopedPayments.forEach(p => {
+      if (!p.student_id) return;
+      const entry = ensureEntry(p.student_id, p.students);
+      if (!entry) return;
+      entry.totalPaid += Number(p.amount) || 0;
+    });
+
+    return Object.values(map)
+      .map(item => ({
+        ...item,
+        balance: item.totalIncome - item.totalPaid,
+      }))
+      .sort((a, b) => b.balance - a.balance || b.totalIncome - a.totalIncome);
+  }, [balancesPeriodScope, monthLessons, allLessons, monthPayments, allPayments, students]);
+
+  // Öğrenci Karne Modalı verileri (Gün gün ders dökümü + ödemeler)
+  const detailStudentData = useMemo(() => {
+    if (!detailStudent) return null;
+
+    const baseLessons = detailPeriodScope === 'month' ? monthLessons : allLessons;
+    const basePayments = detailPeriodScope === 'month' ? monthPayments : allPayments;
+
+    const studentLessons = baseLessons
+      .filter(l => l.student_id === detailStudent.id)
+      .sort((a, b) => a.lesson_date.localeCompare(b.lesson_date));
+
+    const studentPayments = basePayments
+      .filter(p => p.student_id === detailStudent.id)
+      .sort((a, b) => b.payment_date.localeCompare(a.payment_date));
+
+    // Gün bazında grupla (aynı günde 1 veya birden fazla ders varsa net görünsün)
+    const dayMap: {
+      [dateStr: string]: {
+        dateStr: string;
+        lessons: Lesson[];
+        totalMinutes: number;
+        totalIncome: number;
+      };
+    } = {};
+
+    studentLessons.forEach(l => {
+      if (!dayMap[l.lesson_date]) {
+        dayMap[l.lesson_date] = {
+          dateStr: l.lesson_date,
+          lessons: [],
+          totalMinutes: 0,
+          totalIncome: 0,
+        };
+      }
+      dayMap[l.lesson_date].lessons.push(l);
+      dayMap[l.lesson_date].totalMinutes += getLessonMinutes(l.hours);
+      dayMap[l.lesson_date].totalIncome += getLessonTotal(l.hours, l.hourly_rate);
+    });
+
+    const groupedDays = Object.values(dayMap).sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+    const totalMinutes = studentLessons.reduce((acc, l) => acc + getLessonMinutes(l.hours), 0);
+    const totalIncome = studentLessons.reduce((acc, l) => acc + getLessonTotal(l.hours, l.hourly_rate), 0);
+    const totalPaid = studentPayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
+
+    // Kümülatif (tüm zamanlar) bakiye de hesapla ki aylık bakarken genel durumu da görebilsin
+    const allTimeIncome = allLessons
+      .filter(l => l.student_id === detailStudent.id)
+      .reduce((acc, l) => acc + getLessonTotal(l.hours, l.hourly_rate), 0);
+    const allTimePaid = allPayments
+      .filter(p => p.student_id === detailStudent.id)
+      .reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
+
+    return {
+      lessons: studentLessons,
+      groupedDays,
+      payments: studentPayments,
+      totalLessons: studentLessons.length,
+      totalMinutes,
+      totalIncome,
+      totalPaid,
+      balance: totalIncome - totalPaid,
+      allTimeBalance: allTimeIncome - allTimePaid,
+    };
+  }, [detailStudent, detailPeriodScope, monthLessons, allLessons, monthPayments, allPayments]);
+
+  // Tek Öğrenci Ders & Ödeme Dökümünü WhatsApp Mesajı Olarak Kopyala
+  const handleCopyStudentDetail = async () => {
+    if (!detailStudent || !detailStudentData) return;
+    if (detailStudentData.totalLessons === 0 && detailStudentData.payments.length === 0) {
+      Alert.alert('Bilgi', 'Bu dönemde kopyalanacak ders veya ödeme kaydı bulunmuyor.');
+      return;
+    }
+
+    const periodTitle =
+      detailPeriodScope === 'month'
+        ? `${MONTH_NAMES[selectedMonth - 1]} ${selectedYear}`
+        : 'Tüm Zamanlar';
+
+    let msg = `📅 *${periodTitle} - ${detailStudent.name} Ders Dökümü*\n\n`;
+
+    detailStudentData.groupedDays.forEach(day => {
+      const lessonCountNote = day.lessons.length > 1 ? ` (${day.lessons.length} ders)` : '';
+      msg += `• ${formatTurkishDateWithDay(day.dateStr)}${lessonCountNote}: ${formatMinutes(day.totalMinutes, false)} — ${day.totalIncome.toLocaleString('tr-TR')} TL\n`;
+    });
+
+    msg += `\n*Toplam:* ${detailStudentData.totalLessons} ders (${formatMinutes(detailStudentData.totalMinutes, false)})`;
+    msg += `\n*Hakediş:* ${detailStudentData.totalIncome.toLocaleString('tr-TR')} TL`;
+
+    if (detailStudentData.totalPaid > 0) {
+      msg += `\n*Ödenen:* ${detailStudentData.totalPaid.toLocaleString('tr-TR')} TL`;
+      msg += `\n*Kalan Bakiye:* ${detailStudentData.balance.toLocaleString('tr-TR')} TL`;
+    }
+
+    await Clipboard.setStringAsync(msg);
+    Alert.alert(
+      'Kopyalandı! 📋✨',
+      `${detailStudent.name} için ${periodTitle} gün gün ders dökümü panoya kopyalandı.`
+    );
+  };
+
   // Öğrenci bazlı bu ayki dağılım
   const studentBreakdown = useMemo(() => {
-    const map: { [name: string]: { minutes: number; income: number; color: string; count: number } } = {};
+    const map: { [name: string]: { studentId: string; minutes: number; income: number; color: string; count: number } } = {};
     monthLessons.forEach(l => {
       const name = l.students?.name || 'Bilinmiyor';
       if (!map[name]) {
-        map[name] = { minutes: 0, income: 0, color: l.students?.color || '#3B82F6', count: 0 };
+        map[name] = {
+          studentId: l.student_id,
+          minutes: 0,
+          income: 0,
+          color: l.students?.color || '#3B82F6',
+          count: 0,
+        };
       }
       map[name].minutes += getLessonMinutes(l.hours);
       map[name].income += getLessonTotal(l.hours, l.hourly_rate);
@@ -598,9 +982,11 @@ export default function App() {
             if (!session?.user?.id) return;
             try {
               setLoading(true);
-              // 1. Kullanıcının tüm derslerini sil
+              // 1. Kullanıcının tüm ödemelerini sil (tablo mevcutsa)
+              await supabase.from('payments').delete().eq('user_id', session.user.id);
+              // 2. Kullanıcının tüm derslerini sil
               await supabase.from('lessons').delete().eq('user_id', session.user.id);
-              // 2. Kullanıcının tüm öğrencilerini sil
+              // 3. Kullanıcının tüm öğrencilerini sil
               await supabase.from('students').delete().eq('user_id', session.user.id);
               // 3. Kullanıcının oturumunu kapat
               await supabase.auth.signOut();
@@ -1141,26 +1527,32 @@ export default function App() {
                 }
                 renderItem={({ item }) => (
                   <View style={[styles.studentCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }, !item.is_active && (isDarkMode ? { backgroundColor: '#0F172A', opacity: 0.5 } : styles.passiveCard)]}>
-                    <View style={[styles.avatar, { backgroundColor: item.color || '#3B82F6' }]}>
-                      <Text style={styles.avatarText}>{item.name.charAt(0).toUpperCase()}</Text>
-                    </View>
-
-                    <View style={{ flex: 1, marginLeft: 14 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Text style={[styles.studentCardName, isDarkMode && { color: '#F8FAFC' }, !item.is_active && { color: '#64748B' }]}>
-                          {item.name}
-                        </Text>
-                        <View
-                          style={[
-                            styles.statusDot,
-                            { backgroundColor: item.is_active ? '#10B981' : '#EF4444' },
-                          ]}
-                        />
+                    <TouchableOpacity
+                      style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }}
+                      onPress={() => openStudentDetail(item)}
+                      activeOpacity={0.7}
+                    >
+                      <View style={[styles.avatar, { backgroundColor: item.color || '#3B82F6' }]}>
+                        <Text style={styles.avatarText}>{item.name.charAt(0).toUpperCase()}</Text>
                       </View>
-                      <Text style={[styles.studentCardDetail, isDarkMode && { color: '#94A3B8' }]}>
-                        {item.hourly_rate} {item.currency} / saat • {item.source}
-                      </Text>
-                    </View>
+
+                      <View style={{ flex: 1, marginLeft: 14 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Text style={[styles.studentCardName, isDarkMode && { color: '#F8FAFC' }, !item.is_active && { color: '#64748B' }]}>
+                            {item.name}
+                          </Text>
+                          <View
+                            style={[
+                              styles.statusDot,
+                              { backgroundColor: item.is_active ? '#10B981' : '#EF4444' },
+                            ]}
+                          />
+                        </View>
+                        <Text style={[styles.studentCardDetail, isDarkMode && { color: '#94A3B8' }]}>
+                          {item.hourly_rate} {item.currency} / saat • {item.source} • Karne ›
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
 
                     {/* Hızlı Ders Ekle & Düzenle */}
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -1184,6 +1576,364 @@ export default function App() {
                 )}
               />
             </View>
+          )}
+
+          {/* TAB 3: ÖDEMELER (Ödeme Defteri & Öğrenci Bakiyeleri) */}
+          {activeTab === 'payments' && (
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={{ padding: 16, paddingBottom: 100 }}
+              refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+            >
+              {/* Tablo Eksik Uyarısı */}
+              {paymentsTableMissing && (
+                <View style={[styles.tableMissingBanner, isDarkMode && { backgroundColor: '#451A03', borderColor: '#B45309' }]}>
+                  <Ionicons name="warning-outline" size={20} color="#F59E0B" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.tableMissingTitle, isDarkMode && { color: '#FDE68A' }]}>
+                      Ödemeler Tablosu Henüz Kurulmamış
+                    </Text>
+                    <Text style={[styles.tableMissingDesc, isDarkMode && { color: '#FCD34D' }]}>
+                      Projedeki supabase/payments.sql dosyasını Supabase SQL Editor içinde çalıştırdıktan sonra sayfayı yenileyin.
+                    </Text>
+                  </View>
+                </View>
+              )}
+
+              {/* Aylık Ödeme Özet Kartı */}
+              <View style={[styles.summaryCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}>
+                <View style={styles.summaryItem}>
+                  <Text style={[styles.summaryLabel, isDarkMode && { color: '#94A3B8' }]}>Bu Ay Alınan</Text>
+                  <Text style={[styles.summaryValue, { color: '#10B981' }]}>
+                    {monthPaymentsTotal.toLocaleString('tr-TR')} TL
+                  </Text>
+                </View>
+                <View style={[styles.divider, isDarkMode && { backgroundColor: '#334155' }]} />
+                <View style={styles.summaryItem}>
+                  <Text style={[styles.summaryLabel, isDarkMode && { color: '#94A3B8' }]}>Bu Ay Hakediş</Text>
+                  <Text style={[styles.summaryValue, isDarkMode && { color: '#F8FAFC' }]}>
+                    {monthTotalIncome.toLocaleString('tr-TR')} TL
+                  </Text>
+                </View>
+                <View style={[styles.divider, isDarkMode && { backgroundColor: '#334155' }]} />
+                <View style={styles.summaryItem}>
+                  <Text style={[styles.summaryLabel, isDarkMode && { color: '#94A3B8' }]}>Kayıt</Text>
+                  <Text style={[styles.summaryValue, isDarkMode && { color: '#F8FAFC' }]}>
+                    {monthPayments.length} Adet
+                  </Text>
+                </View>
+              </View>
+
+              {/* Yeni Ödeme Ekle Butonu */}
+              <TouchableOpacity
+                style={[styles.newPaymentBtn, isDarkMode && { backgroundColor: '#064E3B', borderColor: '#10B981' }]}
+                onPress={() => openNewPaymentModal()}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="add-circle-outline" size={20} color={isDarkMode ? '#6EE7B7' : '#059669'} />
+                <Text style={[styles.newPaymentBtnText, isDarkMode && { color: '#6EE7B7' }]}>
+                  Yeni Ödeme Kaydet
+                </Text>
+              </TouchableOpacity>
+
+              {/* Alt Sekme Seçici: Ödeme Defteri / Öğrenci Bakiyeleri */}
+              <View style={[styles.statsToggleRow, isDarkMode && { backgroundColor: '#1E293B' }]}>
+                <TouchableOpacity
+                  style={[
+                    styles.statsToggleBtn,
+                    paymentsViewMode === 'ledger' && (isDarkMode ? { backgroundColor: '#334155' } : styles.statsToggleBtnActive),
+                  ]}
+                  onPress={() => setPaymentsViewMode('ledger')}
+                >
+                  <Ionicons
+                    name="receipt-outline"
+                    size={16}
+                    color={paymentsViewMode === 'ledger' ? (isDarkMode ? '#818CF8' : '#4F46E5') : '#64748B'}
+                  />
+                  <Text
+                    style={[
+                      styles.statsToggleBtnText,
+                      paymentsViewMode === 'ledger' && (isDarkMode ? { color: '#F8FAFC' } : styles.statsToggleBtnTextActive),
+                    ]}
+                  >
+                    Ödeme Defteri ({paymentsPeriodScope === 'month' ? monthPayments.length : allPayments.length})
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    styles.statsToggleBtn,
+                    paymentsViewMode === 'balances' && (isDarkMode ? { backgroundColor: '#334155' } : styles.statsToggleBtnActive),
+                  ]}
+                  onPress={() => setPaymentsViewMode('balances')}
+                >
+                  <Ionicons
+                    name="scale-outline"
+                    size={16}
+                    color={paymentsViewMode === 'balances' ? (isDarkMode ? '#818CF8' : '#4F46E5') : '#64748B'}
+                  />
+                  <Text
+                    style={[
+                      styles.statsToggleBtnText,
+                      paymentsViewMode === 'balances' && (isDarkMode ? { color: '#F8FAFC' } : styles.statsToggleBtnTextActive),
+                    ]}
+                  >
+                    Bakiyeler ({studentBalances.length})
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* GÖRÜNÜM 1: ÖDEME DEFTERİ */}
+              {paymentsViewMode === 'ledger' && (
+                <View>
+                  {/* Dönem Seçici (Seçili Ay / Tümü) */}
+                  <View style={styles.periodPillRow}>
+                    <TouchableOpacity
+                      style={[
+                        styles.periodPill,
+                        isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                        paymentsPeriodScope === 'month' && styles.periodPillActive,
+                      ]}
+                      onPress={() => setPaymentsPeriodScope('month')}
+                    >
+                      <Text
+                        style={[
+                          styles.periodPillText,
+                          isDarkMode && { color: '#CBD5E1' },
+                          paymentsPeriodScope === 'month' && styles.periodPillTextActive,
+                        ]}
+                      >
+                        {MONTH_NAMES[selectedMonth - 1]} ({monthPayments.length})
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.periodPill,
+                        isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                        paymentsPeriodScope === 'all' && styles.periodPillActive,
+                      ]}
+                      onPress={() => setPaymentsPeriodScope('all')}
+                    >
+                      <Text
+                        style={[
+                          styles.periodPillText,
+                          isDarkMode && { color: '#CBD5E1' },
+                          paymentsPeriodScope === 'all' && styles.periodPillTextActive,
+                        ]}
+                      >
+                        Tüm Ödemeler ({allPayments.length})
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {/* Hızlı Arama */}
+                  <View style={[styles.paymentSearchBox, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}>
+                    <Ionicons name="search" size={16} color="#94A3B8" />
+                    <TextInput
+                      style={[styles.paymentSearchInput, isDarkMode && { color: '#F8FAFC' }]}
+                      placeholder="Öğrenci, kimden veya not ara..."
+                      placeholderTextColor="#64748B"
+                      value={paymentSearchQuery}
+                      onChangeText={setPaymentSearchQuery}
+                    />
+                    {paymentSearchQuery.length > 0 && (
+                      <TouchableOpacity onPress={() => setPaymentSearchQuery('')}>
+                        <Ionicons name="close-circle" size={16} color="#94A3B8" />
+                      </TouchableOpacity>
+                    )}
+                  </View>
+
+                  {displayedPayments.length === 0 ? (
+                    <View style={styles.emptyContainer}>
+                      <Text style={styles.emptyText}>
+                        {paymentSearchQuery.trim()
+                          ? 'Aramanızla eşleşen ödeme kaydı bulunamadı.'
+                          : 'Bu dönem için henüz ödeme kaydı bulunmuyor.'}
+                      </Text>
+                    </View>
+                  ) : (
+                    displayedPayments.map(p => {
+                      const sColor = p.students?.color || '#10B981';
+                      const primaryTitle = p.students?.name
+                        ? p.payer_name
+                          ? `${p.students.name} (${p.payer_name})`
+                          : p.students.name
+                        : p.payer_name || 'Genel Ödeme';
+
+                      return (
+                        <View
+                          key={p.id}
+                          style={[styles.lessonCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}
+                        >
+                          <View style={[styles.colorBadge, { backgroundColor: sColor }]} />
+                          <View style={{ flex: 1, marginLeft: 12 }}>
+                            <Text style={[styles.studentName, isDarkMode && { color: '#F8FAFC' }]}>
+                              {primaryTitle}
+                            </Text>
+                            <Text style={[styles.lessonDate, isDarkMode && { color: '#94A3B8' }]}>
+                              {formatTurkishDateWithDay(p.payment_date)} • {p.payment_method || 'Nakit'}
+                            </Text>
+                            {p.notes ? (
+                              <Text style={[styles.lessonNotes, isDarkMode && { color: '#CBD5E1' }]}>
+                                "{p.notes}"
+                              </Text>
+                            ) : null}
+                          </View>
+
+                          <View style={{ alignItems: 'flex-end', marginRight: 10 }}>
+                            <Text style={[styles.lessonPrice, isDarkMode && { color: '#34D399' }]}>
+                              +{Number(p.amount).toLocaleString('tr-TR')} TL
+                            </Text>
+                            <Text style={[styles.sourceTag, isDarkMode && { backgroundColor: '#334155', color: '#CBD5E1' }]}>
+                              {p.payment_method || 'Nakit'}
+                            </Text>
+                          </View>
+
+                          <View style={styles.actionButtonsCol}>
+                            <TouchableOpacity
+                              style={styles.actionIconBtn}
+                              onPress={() => openEditPaymentModal(p)}
+                            >
+                              <Ionicons name="pencil" size={16} color={isDarkMode ? '#818CF8' : '#4F46E5'} />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={styles.actionIconBtn}
+                              onPress={() => handleDeletePayment(p)}
+                            >
+                              <Ionicons name="trash-outline" size={16} color="#EF4444" />
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      );
+                    })
+                  )}
+                </View>
+              )}
+
+              {/* GÖRÜNÜM 2: ÖĞRENCİ BAKİYELERİ (KİM NE KADAR BORÇLU) */}
+              {paymentsViewMode === 'balances' && (
+                <View>
+                  <View style={styles.periodPillRow}>
+                    <TouchableOpacity
+                      style={[
+                        styles.periodPill,
+                        isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                        balancesPeriodScope === 'all' && styles.periodPillActive,
+                      ]}
+                      onPress={() => setBalancesPeriodScope('all')}
+                    >
+                      <Text
+                        style={[
+                          styles.periodPillText,
+                          isDarkMode && { color: '#CBD5E1' },
+                          balancesPeriodScope === 'all' && styles.periodPillTextActive,
+                        ]}
+                      >
+                        Genel Bakiye (Tüm Aylar)
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.periodPill,
+                        isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                        balancesPeriodScope === 'month' && styles.periodPillActive,
+                      ]}
+                      onPress={() => setBalancesPeriodScope('month')}
+                    >
+                      <Text
+                        style={[
+                          styles.periodPillText,
+                          isDarkMode && { color: '#CBD5E1' },
+                          balancesPeriodScope === 'month' && styles.periodPillTextActive,
+                        ]}
+                      >
+                        Sadece {MONTH_NAMES[selectedMonth - 1]}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  <Text style={[styles.balanceHintText, isDarkMode && { color: '#94A3B8' }]}>
+                    Öğrenci kartına dokunarak gün gün ders dökümünü görebilir, sağdan hızlıca ödeme ekleyebilirsin.
+                  </Text>
+
+                  {studentBalances.length === 0 ? (
+                    <View style={styles.emptyContainer}>
+                      <Text style={styles.emptyText}>Henüz bakiye verisi bulunmuyor.</Text>
+                    </View>
+                  ) : (
+                    studentBalances.map(item => {
+                      const isOwed = item.balance > 0;
+                      const isCredit = item.balance < 0;
+                      return (
+                        <TouchableOpacity
+                          key={item.student.id}
+                          style={[styles.balanceCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}
+                          onPress={() => openStudentDetail(item.student)}
+                          activeOpacity={0.75}
+                        >
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                              <View style={[styles.breakdownDot, { backgroundColor: item.student.color || '#3B82F6' }]} />
+                              <View style={{ flex: 1 }}>
+                                <Text style={[styles.breakdownName, isDarkMode && { color: '#F8FAFC' }]}>
+                                  {item.student.name}
+                                </Text>
+                                <Text style={[styles.breakdownSub, isDarkMode && { color: '#94A3B8' }]}>
+                                  {item.lessonCount} ders • {formatMinutes(item.totalMinutes, false)} • {item.student.source}
+                                </Text>
+                              </View>
+                            </View>
+
+                            <View
+                              style={[
+                                styles.balancePill,
+                                isOwed && (isDarkMode ? { backgroundColor: '#450A0A' } : { backgroundColor: '#FEF2F2' }),
+                                !isOwed && !isCredit && (isDarkMode ? { backgroundColor: '#064E3B' } : { backgroundColor: '#ECFDF5' }),
+                                isCredit && (isDarkMode ? { backgroundColor: '#1E3A8A' } : { backgroundColor: '#EFF6FF' }),
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.balancePillText,
+                                  isOwed && { color: isDarkMode ? '#FCA5A5' : '#DC2626' },
+                                  !isOwed && !isCredit && { color: isDarkMode ? '#6EE7B7' : '#059669' },
+                                  isCredit && { color: isDarkMode ? '#93C5FD' : '#2563EB' },
+                                ]}
+                              >
+                                {isOwed
+                                  ? `Kalan: ${item.balance.toLocaleString('tr-TR')} TL`
+                                  : isCredit
+                                  ? `Avans: ${Math.abs(item.balance).toLocaleString('tr-TR')} TL`
+                                  : 'Kapandı'}
+                              </Text>
+                            </View>
+                          </View>
+
+                          <View style={[styles.balanceFooterRow, isDarkMode && { borderTopColor: '#334155' }]}>
+                            <Text style={[styles.balanceMetaText, isDarkMode && { color: '#94A3B8' }]}>
+                              Hakediş: <Text style={{ fontWeight: '700', color: isDarkMode ? '#E2E8F0' : '#0F172A' }}>{item.totalIncome.toLocaleString('tr-TR')} TL</Text>
+                              {'  •  '}
+                              Ödenen: <Text style={{ fontWeight: '700', color: '#10B981' }}>{item.totalPaid.toLocaleString('tr-TR')} TL</Text>
+                            </Text>
+
+                            <TouchableOpacity
+                              style={[styles.quickPayBtn, isDarkMode && { backgroundColor: '#064E3B' }]}
+                              onPress={() => openNewPaymentModal(item.student, isOwed ? item.balance : undefined)}
+                              activeOpacity={0.75}
+                            >
+                              <Ionicons name="add" size={14} color={isDarkMode ? '#6EE7B7' : '#059669'} />
+                              <Text style={[styles.quickPayBtnText, isDarkMode && { color: '#6EE7B7' }]}>Ödeme Al</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </TouchableOpacity>
+                      );
+                    })
+                  )}
+                </View>
+              )}
+            </ScrollView>
           )}
 
           {/* TAB 3: ÖZET & DETAYLI AY ANALİZİ */}
@@ -1268,8 +2018,8 @@ export default function App() {
               {/* 1. ÖĞRENCİ BAZLI LİSTE */}
               {statsViewMode === 'student' && (
                 <View>
-                  <Text style={[styles.sectionHeaderTitle, { marginTop: 12, marginBottom: 10 }]}>
-                    👤 Öğrenci Bazlı Hakediş
+                  <Text style={[styles.sectionHeaderTitle, { marginTop: 12, marginBottom: 10 }, isDarkMode && { color: '#E2E8F0' }]}>
+                    👤 Öğrenci Bazlı Hakediş (Günleri görmek için dokun)
                   </Text>
 
                   {studentBreakdown.length === 0 ? (
@@ -1279,16 +2029,29 @@ export default function App() {
                   ) : (
                     studentBreakdown.map(([name, data]) => {
                       const percent = monthTotalIncome > 0 ? ((data.income / monthTotalIncome) * 100).toFixed(0) : 0;
+                      const foundStudent = students.find(s => s.id === data.studentId);
                       return (
-                        <View key={name} style={[styles.breakdownCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}>
+                        <TouchableOpacity
+                          key={name}
+                          style={[styles.breakdownCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}
+                          onPress={() => {
+                            if (foundStudent) {
+                              openStudentDetail(foundStudent);
+                            }
+                          }}
+                          activeOpacity={0.75}
+                        >
                           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                               <View style={[styles.breakdownDot, { backgroundColor: data.color }]} />
                               <Text style={[styles.breakdownName, isDarkMode && { color: '#F8FAFC' }]}>{name}</Text>
                             </View>
-                            <Text style={[styles.breakdownIncome, isDarkMode && { color: '#34D399' }]}>
-                              {data.income.toLocaleString('tr-TR')} TL
-                            </Text>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                              <Text style={[styles.breakdownIncome, isDarkMode && { color: '#34D399' }]}>
+                                {data.income.toLocaleString('tr-TR')} TL
+                              </Text>
+                              <Ionicons name="chevron-forward" size={16} color={isDarkMode ? '#64748B' : '#94A3B8'} />
+                            </View>
                           </View>
 
                           <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 }}>
@@ -1307,7 +2070,7 @@ export default function App() {
                               ]}
                             />
                           </View>
-                        </View>
+                        </TouchableOpacity>
                       );
                     })
                   )}
@@ -1425,6 +2188,17 @@ export default function App() {
           />
           <Text style={[styles.tabText, isDarkMode && { color: '#64748B' }, activeTab === 'students' && (isDarkMode ? { color: '#818CF8' } : styles.tabTextActive)]}>
             Öğrenciler
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity style={styles.tabItem} onPress={() => setActiveTab('payments')}>
+          <Ionicons
+            name={activeTab === 'payments' ? 'wallet' : 'wallet-outline'}
+            size={22}
+            color={activeTab === 'payments' ? (isDarkMode ? '#818CF8' : '#4F46E5') : (isDarkMode ? '#64748B' : '#94A3B8')}
+          />
+          <Text style={[styles.tabText, isDarkMode && { color: '#64748B' }, activeTab === 'payments' && (isDarkMode ? { color: '#818CF8' } : styles.tabTextActive)]}>
+            Ödemeler
           </Text>
         </TouchableOpacity>
 
@@ -1706,6 +2480,466 @@ export default function App() {
                 </Text>
               )}
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* MODAL: ÖĞRENCİ DERS & ÖDEME KARNESİ (GÜN GÜN DÖKÜM) */}
+      <Modal visible={Boolean(detailStudent)} animationType="slide" transparent>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.detailModalContent, isDarkMode && { backgroundColor: '#1E293B' }]}>
+            {detailStudent && detailStudentData && (
+              <>
+                {/* Başlık */}
+                <View style={styles.modalHeader}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                    <View style={[styles.avatar, { backgroundColor: detailStudent.color || '#3B82F6', width: 38, height: 38, borderRadius: 19 }]}>
+                      <Text style={[styles.avatarText, { fontSize: 15 }]}>
+                        {detailStudent.name.charAt(0).toUpperCase()}
+                      </Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.modalTitle, isDarkMode && { color: '#F8FAFC' }]} numberOfLines={1}>
+                        {detailStudent.name}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B' }}>
+                        {detailStudent.hourly_rate} {detailStudent.currency}/saat • {detailStudent.source}
+                      </Text>
+                    </View>
+                  </View>
+                  <TouchableOpacity onPress={() => setDetailStudent(null)} style={{ padding: 4 }}>
+                    <Ionicons name="close" size={24} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                  </TouchableOpacity>
+                </View>
+
+                {/* Dönem Geçişi (Seçili Ay / Tüm Zamanlar) */}
+                <View style={styles.periodPillRow}>
+                  <TouchableOpacity
+                    style={[
+                      styles.periodPill,
+                      isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                      detailPeriodScope === 'month' && styles.periodPillActive,
+                    ]}
+                    onPress={() => setDetailPeriodScope('month')}
+                  >
+                    <Text
+                      style={[
+                        styles.periodPillText,
+                        isDarkMode && { color: '#CBD5E1' },
+                        detailPeriodScope === 'month' && styles.periodPillTextActive,
+                      ]}
+                    >
+                      📅 {MONTH_NAMES[selectedMonth - 1]} {selectedYear}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.periodPill,
+                      isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                      detailPeriodScope === 'all' && styles.periodPillActive,
+                    ]}
+                    onPress={() => setDetailPeriodScope('all')}
+                  >
+                    <Text
+                      style={[
+                        styles.periodPillText,
+                        isDarkMode && { color: '#CBD5E1' },
+                        detailPeriodScope === 'all' && styles.periodPillTextActive,
+                      ]}
+                    >
+                      🗓️ Tüm Zamanlar
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {/* Özet KPI Şeridi */}
+                <View style={[styles.detailSummaryBox, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }]}>
+                  <View style={styles.detailSummaryRow}>
+                    <View style={styles.detailKpi}>
+                      <Text style={[styles.detailKpiLabel, isDarkMode && { color: '#94A3B8' }]}>Ders</Text>
+                      <Text style={[styles.detailKpiValue, isDarkMode && { color: '#F8FAFC' }]}>
+                        {detailStudentData.totalLessons} Ders
+                      </Text>
+                    </View>
+                    <View style={[styles.divider, isDarkMode && { backgroundColor: '#334155' }]} />
+                    <View style={styles.detailKpi}>
+                      <Text style={[styles.detailKpiLabel, isDarkMode && { color: '#94A3B8' }]}>Süre</Text>
+                      <Text style={[styles.detailKpiValue, isDarkMode && { color: '#F8FAFC' }]}>
+                        {formatMinutes(detailStudentData.totalMinutes, true)}
+                      </Text>
+                    </View>
+                    <View style={[styles.divider, isDarkMode && { backgroundColor: '#334155' }]} />
+                    <View style={styles.detailKpi}>
+                      <Text style={[styles.detailKpiLabel, isDarkMode && { color: '#94A3B8' }]}>Hakediş</Text>
+                      <Text style={[styles.detailKpiValue, { color: '#10B981' }]}>
+                        {detailStudentData.totalIncome.toLocaleString('tr-TR')} TL
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={[styles.detailBalanceStrip, isDarkMode && { borderTopColor: '#1E293B' }]}>
+                    <Text style={[styles.detailBalanceItem, isDarkMode && { color: '#94A3B8' }]}>
+                      Ödenen: <Text style={{ fontWeight: '700', color: '#10B981' }}>{detailStudentData.totalPaid.toLocaleString('tr-TR')} TL</Text>
+                    </Text>
+                    <Text style={[styles.detailBalanceItem, isDarkMode && { color: '#94A3B8' }]}>
+                      {detailStudentData.balance > 0 ? (
+                        <>Kalan: <Text style={{ fontWeight: '800', color: '#EF4444' }}>{detailStudentData.balance.toLocaleString('tr-TR')} TL</Text></>
+                      ) : detailStudentData.balance < 0 ? (
+                        <>Avans: <Text style={{ fontWeight: '800', color: '#3B82F6' }}>{Math.abs(detailStudentData.balance).toLocaleString('tr-TR')} TL</Text></>
+                      ) : (
+                        <Text style={{ fontWeight: '700', color: '#10B981' }}>Bakiye Kapandı</Text>
+                      )}
+                    </Text>
+                  </View>
+                </View>
+
+                {/* Kaydırılabilir Gün Gün Ders & Ödeme Listesi */}
+                <ScrollView style={{ flexGrow: 0, maxHeight: 340 }} showsVerticalScrollIndicator={false}>
+                  <Text style={[styles.detailSectionTitle, isDarkMode && { color: '#E2E8F0' }]}>
+                    📆 Gün Gün Dersler ({detailStudentData.groupedDays.length} gün • {detailStudentData.totalLessons} ders)
+                  </Text>
+
+                  {detailStudentData.groupedDays.length === 0 ? (
+                    <Text style={[styles.detailEmptyText, isDarkMode && { color: '#64748B' }]}>
+                      Bu dönemde kayıtlı ders yok.
+                    </Text>
+                  ) : (
+                    detailStudentData.groupedDays.map(day => (
+                      <View
+                        key={day.dateStr}
+                        style={[styles.detailDayCard, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }]}
+                      >
+                        <View style={styles.detailDayHeader}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Text style={[styles.detailDayTitle, isDarkMode && { color: '#F8FAFC' }]}>
+                              {formatTurkishDateWithDay(day.dateStr)}
+                            </Text>
+                            {day.lessons.length > 1 && (
+                              <View style={[styles.detailDayCountBadge, isDarkMode && { backgroundColor: '#312E81' }]}>
+                                <Text style={[styles.detailDayCountText, isDarkMode && { color: '#C7D2FE' }]}>
+                                  {day.lessons.length} ders
+                                </Text>
+                              </View>
+                            )}
+                          </View>
+                          <Text style={[styles.detailDayTotal, isDarkMode && { color: '#34D399' }]}>
+                            {formatMinutes(day.totalMinutes, false)} • {day.totalIncome.toLocaleString('tr-TR')} TL
+                          </Text>
+                        </View>
+
+                        {day.lessons.map(l => {
+                          const isForty = isFortyMinHours(l.hours);
+                          const lTotal = getLessonTotal(l.hours, l.hourly_rate);
+                          return (
+                            <View key={l.id} style={styles.detailLessonRow}>
+                              <View style={{ flex: 1 }}>
+                                <Text style={[styles.detailLessonText, isDarkMode && { color: '#CBD5E1' }]}>
+                                  • {isForty ? `40 dk (Sabit ${l.hourly_rate.toLocaleString('tr-TR')} TL)` : `${formatLessonDuration(l.hours)} (${l.hourly_rate.toLocaleString('tr-TR')} TL/saat)`} — {lTotal.toLocaleString('tr-TR')} TL
+                                </Text>
+                                {l.notes ? (
+                                  <Text style={[styles.detailLessonNote, isDarkMode && { color: '#94A3B8' }]}>
+                                    "{l.notes}"
+                                  </Text>
+                                ) : null}
+                              </View>
+                              <TouchableOpacity
+                                style={{ padding: 4 }}
+                                onPress={() => {
+                                  setDetailStudent(null);
+                                  openEditLessonModal(l);
+                                }}
+                              >
+                                <Ionicons name="pencil" size={14} color={isDarkMode ? '#818CF8' : '#4F46E5'} />
+                              </TouchableOpacity>
+                            </View>
+                          );
+                        })}
+                      </View>
+                    ))
+                  )}
+
+                  {/* Alınan Ödemeler Bölümü */}
+                  <Text style={[styles.detailSectionTitle, { marginTop: 14 }, isDarkMode && { color: '#E2E8F0' }]}>
+                    💰 Alınan Ödemeler ({detailStudentData.payments.length})
+                  </Text>
+
+                  {detailStudentData.payments.length === 0 ? (
+                    <Text style={[styles.detailEmptyText, isDarkMode && { color: '#64748B' }]}>
+                      Bu dönemde kayıtlı ödeme yok.
+                    </Text>
+                  ) : (
+                    detailStudentData.payments.map(p => (
+                      <View
+                        key={p.id}
+                        style={[styles.detailDayCard, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }]}
+                      >
+                        <View style={styles.detailDayHeader}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={[styles.detailDayTitle, isDarkMode && { color: '#F8FAFC' }]}>
+                              {formatTurkishDateWithDay(p.payment_date)} • {p.payment_method}
+                            </Text>
+                            {p.payer_name ? (
+                              <Text style={[styles.detailLessonNote, isDarkMode && { color: '#94A3B8' }]}>
+                                Kimden: {p.payer_name}
+                              </Text>
+                            ) : null}
+                            {p.notes ? (
+                              <Text style={[styles.detailLessonNote, isDarkMode && { color: '#CBD5E1' }]}>
+                                "{p.notes}"
+                              </Text>
+                            ) : null}
+                          </View>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <Text style={[styles.detailDayTotal, isDarkMode && { color: '#34D399' }]}>
+                              +{Number(p.amount).toLocaleString('tr-TR')} TL
+                            </Text>
+                            <TouchableOpacity
+                              onPress={() => {
+                                setDetailStudent(null);
+                                openEditPaymentModal(p);
+                              }}
+                            >
+                              <Ionicons name="pencil" size={14} color={isDarkMode ? '#818CF8' : '#4F46E5'} />
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      </View>
+                    ))
+                  )}
+                </ScrollView>
+
+                {/* Alt Aksiyon Butonları */}
+                <View style={styles.detailFooterActions}>
+                  <TouchableOpacity
+                    style={[styles.detailCopyBtn, isDarkMode && { backgroundColor: '#312E81', borderColor: '#6366F1' }]}
+                    onPress={handleCopyStudentDetail}
+                    activeOpacity={0.8}
+                  >
+                    <Ionicons name="copy-outline" size={16} color={isDarkMode ? '#C7D2FE' : '#4F46E5'} />
+                    <Text style={[styles.detailCopyBtnText, isDarkMode && { color: '#C7D2FE' }]}>
+                      Dökümü Kopyala
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={styles.detailPayBtn}
+                    onPress={() => {
+                      const stu = detailStudent;
+                      const suggested = detailStudentData.allTimeBalance > 0 ? detailStudentData.allTimeBalance : undefined;
+                      setDetailStudent(null);
+                      openNewPaymentModal(stu, suggested);
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Ionicons name="wallet-outline" size={16} color="#FFFFFF" />
+                    <Text style={styles.detailPayBtnText}>Ödeme Ekle</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* MODAL: ÖDEME EKLE / DÜZENLE */}
+      <Modal visible={paymentModalVisible} animationType="slide" transparent>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, isDarkMode && { backgroundColor: '#1E293B' }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, isDarkMode && { color: '#F8FAFC' }]}>
+                {editingPayment ? 'Ödemeyi Düzenle ✏️' : 'Yeni Ödeme Kaydet 💰'}
+              </Text>
+              <TouchableOpacity onPress={() => setPaymentModalVisible(false)}>
+                <Ionicons name="close" size={24} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+              {/* Öğrenci Seçimi (Opsiyonel) */}
+              <Text style={[styles.inputLabel, isDarkMode && { color: '#CBD5E1' }]}>
+                Öğrenci (Opsiyonel — serbest kayıt için boş bırakabilirsin):
+              </Text>
+              <TouchableOpacity
+                style={[styles.dropdownSelector, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }]}
+                onPress={() => setIsPaymentDropdownOpen(!isPaymentDropdownOpen)}
+              >
+                {paymentStudent ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <View style={[styles.chipDot, { backgroundColor: paymentStudent.color || '#3B82F6', width: 12, height: 12 }]} />
+                    <Text style={[styles.dropdownSelectedText, isDarkMode && { color: '#F8FAFC' }]}>
+                      {paymentStudent.name} ({paymentStudent.source})
+                    </Text>
+                  </View>
+                ) : (
+                  <Text style={{ color: '#94A3B8', fontSize: 14 }}>Öğrenci seçmeden serbest ödeme...</Text>
+                )}
+                <Ionicons
+                  name={isPaymentDropdownOpen ? 'chevron-up' : 'chevron-down'}
+                  size={18}
+                  color={isDarkMode ? '#94A3B8' : '#64748B'}
+                />
+              </TouchableOpacity>
+
+              {isPaymentDropdownOpen && (
+                <View style={[styles.dropdownListContainer, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }]}>
+                  <View style={[styles.dropdownSearchWrapper, isDarkMode && { backgroundColor: '#1E293B' }]}>
+                    <Ionicons name="search" size={16} color="#94A3B8" />
+                    <TextInput
+                      style={[styles.dropdownSearchInput, isDarkMode && { color: '#F8FAFC' }]}
+                      placeholder="Öğrenci ara..."
+                      value={paymentStudentSearch}
+                      onChangeText={setPaymentStudentSearch}
+                      placeholderTextColor="#64748B"
+                    />
+                    {paymentStudentSearch.length > 0 && (
+                      <TouchableOpacity onPress={() => setPaymentStudentSearch('')}>
+                        <Ionicons name="close-circle" size={16} color="#94A3B8" />
+                      </TouchableOpacity>
+                    )}
+                  </View>
+
+                  <ScrollView style={{ maxHeight: 170 }} nestedScrollEnabled>
+                    {/* Serbest / Öğrencisiz Seçenek */}
+                    <TouchableOpacity
+                      style={[
+                        styles.dropdownItem,
+                        isDarkMode && { borderBottomColor: '#1E293B' },
+                        !paymentStudent && (isDarkMode ? { backgroundColor: '#312E81' } : styles.dropdownItemActive),
+                      ]}
+                      onPress={() => {
+                        setPaymentStudent(null);
+                        setIsPaymentDropdownOpen(false);
+                        setPaymentStudentSearch('');
+                      }}
+                    >
+                      <Text style={[styles.dropdownItemText, isDarkMode && { color: '#CBD5E1' }, !paymentStudent && { fontWeight: '700', color: isDarkMode ? '#818CF8' : '#4F46E5' }]}>
+                        — Öğrenci Seçme (Serbest İsim / Not) —
+                      </Text>
+                    </TouchableOpacity>
+
+                    {students
+                      .filter(s => s.name.toLowerCase().includes(paymentStudentSearch.toLowerCase()))
+                      .map(s => (
+                        <TouchableOpacity
+                          key={s.id}
+                          style={[
+                            styles.dropdownItem,
+                            isDarkMode && { borderBottomColor: '#1E293B' },
+                            paymentStudent?.id === s.id && (isDarkMode ? { backgroundColor: '#312E81' } : styles.dropdownItemActive),
+                          ]}
+                          onPress={() => {
+                            setPaymentStudent(s);
+                            setIsPaymentDropdownOpen(false);
+                            setPaymentStudentSearch('');
+                          }}
+                        >
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <View style={[styles.chipDot, { backgroundColor: s.color || '#3B82F6' }]} />
+                            <Text style={[styles.dropdownItemText, isDarkMode && { color: '#E2E8F0' }, paymentStudent?.id === s.id && { fontWeight: '700', color: isDarkMode ? '#818CF8' : '#4F46E5' }]}>
+                              {s.name}
+                            </Text>
+                          </View>
+                          <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B' }}>
+                            {s.source}{!s.is_active ? ' • Pasif' : ''}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                  </ScrollView>
+                </View>
+              )}
+
+              {/* Kimden / Serbest Başlık */}
+              <Text style={[styles.inputLabel, isDarkMode && { color: '#CBD5E1' }]}>
+                Kimden / Başlık {paymentStudent ? '(Opsiyonel — ör. Annesi / Kurum)' : '(Örn: Ahmet Veli / Kozman)'}:
+              </Text>
+              <TextInput
+                style={[styles.input, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', color: '#F8FAFC' }]}
+                placeholder={paymentStudent ? 'Örn: Annesi IBAN attı' : 'Örn: Kozman Kasım Ödemesi'}
+                value={paymentPayerName}
+                onChangeText={setPaymentPayerName}
+                placeholderTextColor="#64748B"
+              />
+
+              {/* Tutar (TL) */}
+              <Text style={[styles.inputLabel, isDarkMode && { color: '#CBD5E1' }]}>Alınan Tutar (TL):</Text>
+              <TextInput
+                style={[styles.input, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', color: '#F8FAFC' }]}
+                keyboardType="numeric"
+                placeholder="Örn: 3000"
+                value={paymentAmount}
+                onChangeText={setPaymentAmount}
+                placeholderTextColor="#64748B"
+              />
+
+              {/* Tarih */}
+              <Text style={[styles.inputLabel, isDarkMode && { color: '#CBD5E1' }]}>Ödeme Tarihi (YYYY-MM-DD):</Text>
+              <TextInput
+                style={[styles.input, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', color: '#F8FAFC' }]}
+                value={paymentDate}
+                onChangeText={setPaymentDate}
+                placeholder="2026-12-10"
+                placeholderTextColor="#64748B"
+              />
+
+              {/* Ödeme Yöntemi */}
+              <Text style={[styles.inputLabel, isDarkMode && { color: '#CBD5E1' }]}>Ödeme Yöntemi:</Text>
+              <View style={styles.hoursRow}>
+                {PAYMENT_METHODS.map(method => {
+                  const isSelected = paymentMethod === method;
+                  return (
+                    <TouchableOpacity
+                      key={method}
+                      style={[
+                        styles.hourBtn,
+                        isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                        isSelected && (isDarkMode ? { backgroundColor: '#312E81', borderColor: '#6366F1' } : styles.hourBtnActive),
+                      ]}
+                      onPress={() => setPaymentMethod(method)}
+                    >
+                      <Text
+                        style={[
+                          styles.hourBtnText,
+                          isDarkMode && { color: '#94A3B8' },
+                          isSelected && (isDarkMode ? { color: '#C7D2FE' } : styles.hourBtnTextActive),
+                        ]}
+                      >
+                        {method}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              {/* Not / Serbest Yazı */}
+              <Text style={[styles.inputLabel, isDarkMode && { color: '#CBD5E1' }]}>Not / Açıklama (Opsiyonel):</Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  { minHeight: 68, textAlignVertical: 'top' },
+                  isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', color: '#F8FAFC' },
+                ]}
+                placeholder="Örn: Kasım 3 dersin parası, 500 TL Aralık'a avans kaldı"
+                value={paymentNotes}
+                onChangeText={setPaymentNotes}
+                placeholderTextColor="#64748B"
+                multiline
+              />
+
+              <TouchableOpacity
+                style={[styles.saveBtn, { backgroundColor: '#059669' }, submitting && { opacity: 0.6 }]}
+                onPress={handleSavePayment}
+                disabled={submitting}
+              >
+                {submitting ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.saveBtnText}>
+                    {editingPayment ? 'Ödemeyi Güncelle' : 'Ödemeyi Kaydet'}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -2757,5 +3991,290 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: '#334155',
+  },
+  // Ödemeler & Bakiye Stilleri
+  tableMissingBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 12,
+  },
+  tableMissingTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#92400E',
+  },
+  tableMissingDesc: {
+    fontSize: 12,
+    color: '#B45309',
+    marginTop: 2,
+  },
+  newPaymentBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#ECFDF5',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 6,
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#6EE7B7',
+    borderStyle: 'dashed',
+  },
+  newPaymentBtnText: {
+    color: '#059669',
+    fontWeight: '700',
+    fontSize: 14,
+  },
+  periodPillRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 10,
+  },
+  periodPill: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+  },
+  periodPillActive: {
+    backgroundColor: '#4F46E5',
+    borderColor: '#4F46E5',
+  },
+  periodPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  periodPillTextActive: {
+    color: '#FFFFFF',
+  },
+  paymentSearchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 12,
+    gap: 8,
+  },
+  paymentSearchInput: {
+    flex: 1,
+    fontSize: 13,
+    color: '#0F172A',
+    paddingVertical: 2,
+  },
+  balanceHintText: {
+    fontSize: 12,
+    color: '#64748B',
+    marginBottom: 10,
+    paddingHorizontal: 2,
+  },
+  balanceCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 13,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  balancePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+  },
+  balancePillText: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  balanceFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    gap: 8,
+  },
+  balanceMetaText: {
+    fontSize: 12,
+    color: '#64748B',
+    flex: 1,
+  },
+  quickPayBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#ECFDF5',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  quickPayBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#059669',
+  },
+  // Öğrenci Karne Modalı Stilleri
+  detailModalContent: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    maxHeight: '90%',
+  },
+  detailSummaryBox: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginBottom: 12,
+  },
+  detailSummaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  detailKpi: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  detailKpiLabel: {
+    fontSize: 11,
+    color: '#64748B',
+    marginBottom: 2,
+  },
+  detailKpiValue: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  detailBalanceStrip: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+  },
+  detailBalanceItem: {
+    fontSize: 12,
+    color: '#475569',
+  },
+  detailSectionTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#334155',
+    marginBottom: 8,
+  },
+  detailEmptyText: {
+    fontSize: 13,
+    color: '#94A3B8',
+    textAlign: 'center',
+    paddingVertical: 14,
+  },
+  detailDayCard: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    padding: 11,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  detailDayHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  detailDayTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  detailDayCountBadge: {
+    backgroundColor: '#EEF2FF',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  detailDayCountText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#4F46E5',
+  },
+  detailDayTotal: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#059669',
+  },
+  detailLessonRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 6,
+    gap: 6,
+  },
+  detailLessonText: {
+    fontSize: 12,
+    color: '#475569',
+  },
+  detailLessonNote: {
+    fontSize: 11,
+    color: '#64748B',
+    fontStyle: 'italic',
+    marginTop: 2,
+  },
+  detailFooterActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 14,
+  },
+  detailCopyBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    paddingVertical: 12,
+    borderRadius: 12,
+  },
+  detailCopyBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#4F46E5',
+  },
+  detailPayBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#059669',
+    paddingVertical: 12,
+    borderRadius: 12,
+  },
+  detailPayBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
 });

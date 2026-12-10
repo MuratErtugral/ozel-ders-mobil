@@ -24,12 +24,14 @@ export interface Lesson {
 
 export interface Payment {
   id: string;
-  student_id: string;
+  user_id?: string;
+  student_id?: string | null;
+  payer_name?: string | null;
   amount: number;
   payment_date: string;
   payment_method: string;
   notes?: string | null;
   created_at?: string;
-  students?: Student;
+  students?: Student | null;
 }
 
