@@ -1418,12 +1418,12 @@ export default function App() {
 
       {/* ÜST HEADER */}
       <View style={[styles.header, isDarkMode && { backgroundColor: '#1E293B', borderBottomColor: '#334155' }]}>
-        <View>
-          <Text style={[styles.headerSubtitle, isDarkMode && { color: '#818CF8' }]}>
-            {session.user.user_metadata?.full_name || 'ÖĞRETMEN ASİSTANI'}
-          </Text>
+        <Text style={[styles.headerSubtitle, isDarkMode && { color: '#818CF8' }]} numberOfLines={1}>
+          {session.user.user_metadata?.full_name || 'ÖĞRETMEN ASİSTANI'}
+        </Text>
 
-          {/* AY VE YIL SEÇİCİ (< Aralık 2026 ▾ >) */}
+        {/* ANA SATIR: Sol taraf Ay/Yıl seçici, Sağ taraf [ + ] ve en sağda [ Gece/Gündüz ] — tek hizada */}
+        <View style={styles.headerMainRow}>
           <View style={styles.headerMonthRow}>
             <TouchableOpacity
               style={[styles.headerMonthStepBtn, isDarkMode && { backgroundColor: '#334155' }]}
@@ -1441,14 +1441,14 @@ export default function App() {
               }}
               activeOpacity={0.7}
             >
-              <Text style={[styles.headerTitle, isDarkMode && { color: '#F8FAFC' }]}>
+              <Text style={[styles.headerTitle, isDarkMode && { color: '#F8FAFC' }]} numberOfLines={1}>
                 {MONTH_NAMES[selectedMonth - 1]} {selectedYear}
               </Text>
               <Ionicons
                 name="chevron-down"
                 size={16}
                 color={isDarkMode ? '#818CF8' : '#4F46E5'}
-                style={{ marginLeft: 3, marginTop: 2 }}
+                style={{ marginLeft: 3 }}
               />
             </TouchableOpacity>
 
@@ -1460,35 +1460,30 @@ export default function App() {
               <Ionicons name="chevron-forward" size={16} color={isDarkMode ? '#CBD5E1' : '#475569'} />
             </TouchableOpacity>
           </View>
-        </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <TouchableOpacity
-            style={[styles.themeToggleBtn, isDarkMode && styles.themeToggleBtnDark]}
-            onPress={() => setIsDarkMode(!isDarkMode)}
-            activeOpacity={0.8}
-          >
-            <Ionicons
-              name={isDarkMode ? 'sunny' : 'moon'}
-              size={18}
-              color={isDarkMode ? '#F59E0B' : '#4F46E5'}
-            />
-          </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.addBtn}
-            onPress={() => openNewLessonModal()}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="add" size={22} color="#FFFFFF" />
-            <Text style={styles.addBtnText}>Ders Yaz</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.logoutBtn, isDarkMode && { backgroundColor: '#334155' }]}
-            onPress={handleLogout}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="log-out-outline" size={20} color={isDarkMode ? '#F87171' : '#4F46E5'} />
-          </TouchableOpacity>
+          <View style={styles.headerActionsRow}>
+            <TouchableOpacity
+              style={styles.addBtn}
+              onPress={() => openNewLessonModal()}
+              activeOpacity={0.8}
+              accessibilityLabel="Ders Yaz"
+            >
+              <Ionicons name="add" size={22} color="#FFFFFF" />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.themeToggleBtn, isDarkMode && styles.themeToggleBtnDark]}
+              onPress={() => setIsDarkMode(!isDarkMode)}
+              activeOpacity={0.8}
+              accessibilityLabel="Tema Değiştir"
+            >
+              <Ionicons
+                name={isDarkMode ? 'sunny' : 'moon'}
+                size={18}
+                color={isDarkMode ? '#F59E0B' : '#4F46E5'}
+              />
+            </TouchableOpacity>
+          </View>
         </View>
       </View>
 
@@ -3511,12 +3506,9 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   header: {
-    paddingHorizontal: 18,
-    paddingTop: 12,
+    paddingHorizontal: 16,
+    paddingTop: 10,
     paddingBottom: 12,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
     backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
     borderBottomColor: '#F1F5F9',
@@ -3526,22 +3518,28 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#6366F1',
     letterSpacing: 0.5,
+    marginBottom: 4,
+  },
+  headerMainRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
   headerTitle: {
-    fontSize: 20,
+    fontSize: 19,
     fontWeight: '800',
     color: '#0F172A',
-    marginTop: 2,
   },
   headerMonthRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    marginTop: 2,
+    flexShrink: 1,
   },
   headerMonthStepBtn: {
-    width: 26,
-    height: 26,
+    width: 28,
+    height: 28,
     borderRadius: 8,
     backgroundColor: '#F1F5F9',
     alignItems: 'center',
@@ -3554,30 +3552,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     borderRadius: 8,
   },
-  addBtn: {
+  headerActionsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#4F46E5',
-    paddingVertical: 8,
-    paddingHorizontal: 14,
-    borderRadius: 20,
-    gap: 4,
-    elevation: 3,
+    gap: 8,
   },
-  addBtnText: {
-    color: '#FFFFFF',
-    fontWeight: '700',
-    fontSize: 14,
-  },
-  logoutBtn: {
-    padding: 8,
+  addBtn: {
+    width: 36,
+    height: 36,
     borderRadius: 12,
-    backgroundColor: '#EEF2FF',
+    backgroundColor: '#4F46E5',
     alignItems: 'center',
     justifyContent: 'center',
+    elevation: 2,
   },
   themeToggleBtn: {
-    padding: 8,
+    width: 36,
+    height: 36,
     borderRadius: 12,
     backgroundColor: '#EEF2FF',
     alignItems: 'center',
