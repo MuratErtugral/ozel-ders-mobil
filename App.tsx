@@ -231,7 +231,7 @@ function InlineDatePicker({
             ]}
             numberOfLines={1}
           >
-            {parsed ? formatTurkishDateWithDay(parsed, true) : (value || 'Tarih seç')}
+            {parsed ? `${parseInt(parsed.slice(8, 10), 10)} ${MONTH_SHORT_NAMES[parseInt(parsed.slice(5, 7), 10) - 1]} ${parsed.slice(0, 4)}` : (value || 'Tarih seç')}
           </Text>
           <Ionicons
             name={isOpen ? 'chevron-up' : 'chevron-down'}
@@ -1215,26 +1215,6 @@ export default function App() {
         : allStudentPayments
     ).sort((a, b) => b.payment_date.localeCompare(a.payment_date));
 
-    // Öğrencinin ders yaptığı tüm ayların hızlı özet şeridi (Kas '26 • 6 ders, Ara '26 • 3 ders, Oca '27...)
-    const monthSummaryMap: {
-      [ym: string]: { year: number; month: number; count: number };
-    } = {};
-    allStudentLessons.forEach(l => {
-      if (!l.lesson_date || l.lesson_date.length < 7) return;
-      const ym = l.lesson_date.slice(0, 7);
-      if (!monthSummaryMap[ym]) {
-        monthSummaryMap[ym] = {
-          year: parseInt(ym.slice(0, 4), 10),
-          month: parseInt(ym.slice(5, 7), 10),
-          count: 0,
-        };
-      }
-      monthSummaryMap[ym].count += 1;
-    });
-    const monthlySummaryPills = Object.entries(monthSummaryMap)
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([ym, info]) => ({ ym, ...info }));
-
     // Gün bazında grupla (aynı günde 1 veya birden fazla ders varsa net görünsün)
     const dayMap: {
       [dateStr: string]: {
@@ -1272,7 +1252,6 @@ export default function App() {
       lessons: studentLessons,
       groupedDays,
       payments: studentPayments,
-      monthlySummaryPills,
       totalLessons: studentLessons.length,
       totalMinutes,
       totalIncome,
@@ -2121,7 +2100,7 @@ export default function App() {
                           paymentsPeriodScope === 'month' && styles.periodPillTextActive,
                         ]}
                       >
-                        {MONTH_SHORT_NAMES[selectedMonth - 1]} '{String(selectedYear).slice(-2)} ({monthPayments.length})
+                        {MONTH_NAMES[selectedMonth - 1]} {selectedYear} ({monthPayments.length})
                       </Text>
                     </TouchableOpacity>
 
@@ -2267,7 +2246,7 @@ export default function App() {
                           balancesPeriodScope === 'month' && styles.periodPillTextActive,
                         ]}
                       >
-                        Sadece {MONTH_SHORT_NAMES[selectedMonth - 1]} '{String(selectedYear).slice(-2)}
+                        {MONTH_NAMES[selectedMonth - 1]} {selectedYear}
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -2436,9 +2415,14 @@ export default function App() {
               {/* 1. ÖĞRENCİ BAZLI LİSTE */}
               {statsViewMode === 'student' && (
                 <View>
-                  <Text style={[styles.sectionHeaderTitle, { marginTop: 12, marginBottom: 10 }, isDarkMode && { color: '#E2E8F0' }]}>
-                    👤 Öğrenci Bazlı Hakediş (Günleri görmek için dokun)
-                  </Text>
+                  <View style={styles.sectionHeaderSplitRow}>
+                    <Text style={[styles.sectionHeaderTitle, isDarkMode && { color: '#E2E8F0' }]}>
+                      👤 Öğrenci Bazlı Hakediş
+                    </Text>
+                    <Text style={[styles.sectionHeaderHint, isDarkMode && { color: '#64748B' }]}>
+                      Detay için dokun
+                    </Text>
+                  </View>
 
                   {studentBreakdown.length === 0 ? (
                     <View style={styles.emptyContainer}>
@@ -2930,49 +2914,59 @@ export default function App() {
                   </TouchableOpacity>
                 </View>
 
-                {/* Ay / Yıl Geçiş Çubuğu (◀ Aralık 2026 ▶ | Tümü) */}
+                {/* Ay / Yıl Geçiş Çubuğu (Tek hizada [ ◀ Aralık 2026 ▶ ] + [ Tümü ]) */}
                 <View style={styles.detailMonthBar}>
-                  <View style={styles.detailMonthStepper}>
+                  <View
+                    style={[
+                      styles.detailMonthStepperBox,
+                      isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                      detailPeriodScope === 'month' && styles.detailMonthStepperBoxActive,
+                    ]}
+                  >
                     <TouchableOpacity
-                      style={[
-                        styles.dayStepBtn,
-                        isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
-                      ]}
+                      style={styles.detailMonthArrowBtn}
                       onPress={() => changeDetailMonthBy(-1)}
                       activeOpacity={0.7}
                     >
-                      <Ionicons name="chevron-back" size={16} color={isDarkMode ? '#E2E8F0' : '#334155'} />
+                      <Ionicons
+                        name="chevron-back"
+                        size={17}
+                        color={detailPeriodScope === 'month' ? '#FFFFFF' : (isDarkMode ? '#CBD5E1' : '#475569')}
+                      />
                     </TouchableOpacity>
 
                     <TouchableOpacity
-                      style={[
-                        styles.detailMonthCenterBtn,
-                        isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
-                        detailPeriodScope === 'month' && styles.periodPillActive,
-                      ]}
+                      style={styles.detailMonthCenterBtn}
                       onPress={() => setDetailPeriodScope('month')}
                       activeOpacity={0.75}
                     >
+                      <Ionicons
+                        name="calendar-outline"
+                        size={15}
+                        color={detailPeriodScope === 'month' ? '#E0E7FF' : (isDarkMode ? '#94A3B8' : '#64748B')}
+                      />
                       <Text
                         style={[
-                          styles.periodPillText,
-                          isDarkMode && { color: '#CBD5E1' },
-                          detailPeriodScope === 'month' && styles.periodPillTextActive,
+                          styles.detailMonthCenterText,
+                          isDarkMode && { color: '#E2E8F0' },
+                          detailPeriodScope === 'month' && styles.detailMonthCenterTextActive,
                         ]}
+                        numberOfLines={1}
                       >
-                        📅 {MONTH_NAMES[detailMonth - 1]} {detailYear}
+                        {MONTH_NAMES[detailMonth - 1]} {detailYear}
                       </Text>
                     </TouchableOpacity>
 
                     <TouchableOpacity
-                      style={[
-                        styles.dayStepBtn,
-                        isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
-                      ]}
+                      style={styles.detailMonthArrowBtn}
                       onPress={() => changeDetailMonthBy(1)}
                       activeOpacity={0.7}
                     >
-                      <Ionicons name="chevron-forward" size={16} color={isDarkMode ? '#E2E8F0' : '#334155'} />
+                      <Ionicons
+                        name="chevron-forward"
+                        size={17}
+                        color={detailPeriodScope === 'month' ? '#FFFFFF' : (isDarkMode ? '#CBD5E1' : '#475569')}
+                      />
                     </TouchableOpacity>
                   </View>
 
@@ -2980,61 +2974,22 @@ export default function App() {
                     style={[
                       styles.detailAllTimeBtn,
                       isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
-                      detailPeriodScope === 'all' && styles.periodPillActive,
+                      detailPeriodScope === 'all' && styles.detailAllTimeBtnActive,
                     ]}
                     onPress={() => setDetailPeriodScope('all')}
                     activeOpacity={0.75}
                   >
                     <Text
                       style={[
-                        styles.periodPillText,
+                        styles.detailAllTimeText,
                         isDarkMode && { color: '#CBD5E1' },
-                        detailPeriodScope === 'all' && styles.periodPillTextActive,
+                        detailPeriodScope === 'all' && styles.detailAllTimeTextActive,
                       ]}
                     >
                       Tümü
                     </Text>
                   </TouchableOpacity>
                 </View>
-
-                {/* Öğrencinin Ders Yaptığı Aylar Hızlı Özet Çipleri (Kaydırmasız Çok Satırlı Grid) */}
-                {detailStudentData.monthlySummaryPills.length > 0 && (
-                  <View style={styles.detailMonthChipsWrap}>
-                    {detailStudentData.monthlySummaryPills.map(mp => {
-                      const isActive =
-                        detailPeriodScope === 'month' &&
-                        detailMonth === mp.month &&
-                        detailYear === mp.year;
-                      const shortYear = String(mp.year).slice(-2);
-                      return (
-                        <TouchableOpacity
-                          key={mp.ym}
-                          style={[
-                            styles.detailMonthQuickChip,
-                            isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
-                            isActive && styles.detailMonthQuickChipActive,
-                          ]}
-                          onPress={() => {
-                            setDetailPeriodScope('month');
-                            setDetailMonth(mp.month);
-                            setDetailYear(mp.year);
-                          }}
-                          activeOpacity={0.75}
-                        >
-                          <Text
-                            style={[
-                              styles.detailMonthQuickChipText,
-                              isDarkMode && { color: '#CBD5E1' },
-                              isActive && styles.detailMonthQuickChipTextActive,
-                            ]}
-                          >
-                            {MONTH_SHORT_NAMES[mp.month - 1]} '{shortYear} • {mp.count} ders
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                )}
 
                 {/* Özet KPI Şeridi */}
                 <View style={[styles.detailSummaryBox, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }]}>
@@ -4843,52 +4798,79 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginBottom: 8,
+    marginBottom: 10,
   },
-  detailMonthStepper: {
+  detailMonthStepperBox: {
     flex: 1,
+    height: 40,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-  },
-  detailMonthCenterBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    paddingHorizontal: 10,
-    borderRadius: 10,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    alignItems: 'center',
-  },
-  detailAllTimeBtn: {
-    paddingVertical: 8,
-    paddingHorizontal: 14,
-    borderRadius: 10,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    alignItems: 'center',
-  },
-  detailMonthQuickChip: {
     backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 14,
+    borderRadius: 12,
+    overflow: 'hidden',
   },
-  detailMonthQuickChipActive: {
-    backgroundColor: '#EEF2FF',
+  detailMonthStepperBoxActive: {
+    backgroundColor: '#4F46E5',
     borderColor: '#4F46E5',
   },
-  detailMonthQuickChipText: {
-    fontSize: 11,
+  detailMonthArrowBtn: {
+    width: 38,
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  detailMonthCenterBtn: {
+    flex: 1,
+    height: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 4,
+  },
+  detailMonthCenterText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  detailMonthCenterTextActive: {
+    color: '#FFFFFF',
+  },
+  detailAllTimeBtn: {
+    height: 40,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  detailAllTimeBtnActive: {
+    backgroundColor: '#4F46E5',
+    borderColor: '#4F46E5',
+  },
+  detailAllTimeText: {
+    fontSize: 13,
     fontWeight: '700',
     color: '#475569',
   },
-  detailMonthQuickChipTextActive: {
-    color: '#4F46E5',
+  detailAllTimeTextActive: {
+    color: '#FFFFFF',
+  },
+  sectionHeaderSplitRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 12,
+    marginBottom: 10,
+  },
+  sectionHeaderHint: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#94A3B8',
   },
   inlineErrorBox: {
     flexDirection: 'row',
@@ -4947,12 +4929,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#4F46E5',
     marginTop: 3,
-  },
-  detailMonthChipsWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginBottom: 10,
   },
   // InlineDatePicker Stilleri
   inlineDateRow: {
